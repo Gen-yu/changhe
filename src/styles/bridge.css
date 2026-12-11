@@ -254,7 +254,9 @@ body.cockpit-dark input:is([type="date"], [type="datetime-local"], [type="month"
   vertical-align: middle;
 }
 .rui-select.pg-scope-select {
-  width: 152px;
+  width: auto;
+  min-width: 222px;
+  max-width: 264px;
   flex-shrink: 0;
 }
 .rui-select-trigger {

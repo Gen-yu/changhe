@@ -266,7 +266,7 @@ function isCommFresh(comm) {
               </g>
             </g>
 
-            <!-- 14 社区真实界线：随整数进度逐个点亮 -->
+            <!-- 18 社区（17 居民 + 畅和产业）真实界线：随整数进度逐个点亮 -->
             <g class="ck-geo-communities">
               <path
                 v-for="comm in geoSvg.communities"
@@ -305,7 +305,7 @@ function isCommFresh(comm) {
               class="ck-geo-inner-silk"
             />
 
-            <!-- 14 社区中心脉络点与简称微水印（改用 CSS transform scale 替代 SVG 半径重排） -->
+            <!-- 18 社区中心脉络点与简称微水印（改用 CSS transform scale 替代 SVG 半径重排） -->
             <g class="ck-geo-dots">
               <g
                 v-for="comm in geoSvg.communities"
@@ -323,8 +323,8 @@ function isCommFresh(comm) {
                   class="ck-geo-comm-dot"
                 />
                 <text
-                  :x="comm.cx"
-                  :y="comm.cy - 5.5"
+                  :x="comm.labelX"
+                  :y="comm.labelY"
                   text-anchor="middle"
                   class="ck-geo-comm-label"
                 >
@@ -353,7 +353,7 @@ function isCommFresh(comm) {
           <div class="ck-map-meta num" :class="{ 'is-handoff-in': fromLogin }">
             <span>长河街道实景疆域</span>
             <i aria-hidden="true"></i>
-            <span>已点亮 {{ litCommunitiesCount }}/14 社区</span>
+            <span>已点亮 {{ litCommunitiesCount }}/{{ geoSvg.communities.length }} 社区</span>
             <i aria-hidden="true"></i>
             <span>4,205 栋楼宇白模</span>
           </div>

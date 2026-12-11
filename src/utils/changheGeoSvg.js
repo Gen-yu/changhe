@@ -8,7 +8,7 @@ const PAD_Y = 24
 const COS_LAT = Math.cos((37.4408 * Math.PI) / 180)
 
 /**
- * 一次性将长河街道真实经纬度轮廓、14 社区界线及真实岔河/长河水系等比投影至 SVG 视口
+ * 一次性将长河街道真实经纬度轮廓、18 社区（17 居民 + 畅和产业）界线及真实岔河/长河水系等比投影至 SVG 视口
  * （零大 JSON 与 Three.js 依赖，供登录页与驾驶舱加载幕 1:1 像素级无缝承接）
  */
 export const CHANGHE_GEO_SVG = (() => {
@@ -63,22 +63,27 @@ export const CHANGHE_GEO_SVG = (() => {
 
   const hqPt = project(LOADER_HQ_LATLNG)
 
-  // 将 14 社区按自西南向东北依次排序，随进度均匀优雅点亮
+  // 将 18 社区按自西南向东北依次排序，随进度均匀优雅点亮，并避让指挥中心印标防重叠
   const commEntries = Object.entries(CHANGHE_COMMUNITY_GEO).map(([name, geo]) => {
     const cPt = project(geo.center)
+    const distHq = Math.hypot(cPt[0] - hqPt[0], cPt[1] - hqPt[1])
+    const labelX = distHq < 22 ? Number((cPt[0] + 10).toFixed(2)) : cPt[0]
+    const labelY = distHq < 22 ? Number((cPt[1] - 11.5).toFixed(2)) : Number((cPt[1] - 5.5).toFixed(2))
     return {
       name,
       shortName: name.replace('社区', ''),
       path: ptsToPath(geo.polygon),
       cx: cPt[0],
       cy: cPt[1],
+      labelX,
+      labelY,
       orderScore: cPt[0] * 0.65 - cPt[1] * 0.85
     }
   })
   commEntries.sort((a, b) => a.orderScore - b.orderScore)
   const communities = commEntries.map((item, idx) => ({
     ...item,
-    threshold: 8 + Math.round((idx / Math.max(1, commEntries.length - 1)) * 80)
+    threshold: 6 + Math.round((idx / Math.max(1, commEntries.length - 1)) * 78)
   }))
 
   return {

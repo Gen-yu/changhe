@@ -9,7 +9,7 @@ import AppShell from '../components/AppShell.vue'
 import ChangheCity3D from '../components/ChangheCity3D.vue'
 import GeoMap from '../components/GeoMap.vue'
 import {
-  store, COMMUNITIES, getCurrentRole, getEffectiveCommunity, getVisibleCommunities
+  store, COMMUNITIES, getCurrentRole, getEffectiveCommunity, getVisibleCommunities, showToast
 } from '../store/appStore'
 
 const router = useRouter()
@@ -18,13 +18,13 @@ const scope = computed(() => getEffectiveCommunity())
 const visibleComms = computed(() => getVisibleCommunities())
 
 const portalMapMode = ref('city3d') // city3d | gov
-const portalSlice = ref('safety')
+const portalSlice = ref('overview')
 const PORTAL_SLICES = [
-  { id: 'safety', label: '治理体检' },
-  { id: 'party', label: '党建引领' },
-  { id: 'economy', label: '经济脉动' },
-  { id: 'eco', label: '生态防汛' },
-  { id: 'aid', label: '民情关怀' }
+  { id: 'overview', label: '全域总览' },
+  { id: 'party', label: '党的建设' },
+  { id: 'economy', label: '经济发展' },
+  { id: 'governance', label: '社会治理' },
+  { id: 'safety', label: '安全生产' }
 ]
 
 const activeCommDetail = computed(() => {
@@ -57,21 +57,30 @@ const myTasks = computed(() => {
 })
 
 const moduleCards = computed(() => {
-  const allowed = role.value.allowedRoutes
+  const allowed = role.value.allowedRoutes || []
+  const allowedMods = Array.isArray(role.value.allowedCockpitModules) ? role.value.allowedCockpitModules : [0, 1, 2, 3, 4]
   const all = [
-    { path: '/cockpit', title: '综合治理驾驶舱', desc: '一屏双态全域态势、五章汇报叙事与 14 社区地图穿透', metric: `${visibleComms.value.length} 个社区实时`, icon: LayoutDashboard, colorVar: 'var(--primary)' },
-    { path: '/data-hub', title: '数据中枢', desc: '社区影像联动、党建荣誉与人房企核心指标下钻', metric: `${totals.value.ent.toLocaleString()} 家主体`, icon: Database, colorVar: 'var(--chart-1)' },
-    { path: '/think-tank', title: '数据智库', desc: '人口、单位、住宅、环境治理四本底账统计对账', metric: `${totals.value.pop.toLocaleString()} 常住人口`, icon: BookOpen, colorVar: 'var(--chart-5)' },
-    { path: '/armed-forces', title: '数字武装', desc: '党管武装、民兵旗标、征兵漏斗、动员与教育五专题', metric: `${visibleComms.value.length} 个民兵连`, icon: Shield, colorVar: 'var(--status-bad)' },
-    { path: '/grid', title: '网格治理业务', desc: '一张图框选、立体楼栋房态、权责派单与轨迹督办', metric: `${totals.value.openEvents.length} 件在办`, icon: Layers, colorVar: 'var(--chart-3)' },
-    { path: '/data-direct', title: '数据直达减负', desc: '分色活页宽表、字段规则校验、红绿核查与多表导出', metric: `${myTasks.value.length} 项任务`, icon: Table2, colorVar: 'var(--chart-2)' },
-    { path: '/mobile', title: '掌上网格协同', desc: '政务微信现场快报、走访合规拦截与端云实时回执', metric: `${totals.value.gridStaff} 名网格员`, icon: Smartphone, colorVar: 'var(--chart-4)' },
-    { path: '/xinchuang', title: '信创安全底座', desc: '内网离线矢量兜底、角色权限隔离与达梦库对账', metric: '达梦主备正常', icon: Server, colorVar: 'var(--chart-6)' }
+    { path: '/cockpit', title: '综合治理驾驶舱', desc: '一屏双态全域态势、五大职责专题与 17+1 社区三维地图穿透', metric: `${visibleComms.value.length} 个社区实时`, icon: LayoutDashboard, colorVar: 'var(--primary)' },
+    { path: '/party', moduleIdx: 1, title: '党的建设（含数字武装）', desc: '54 支部、3,336 党员、共驻共建荣誉与数字武装五专题工作台', metric: `${visibleComms.value.reduce((a, c) => a + c.branches.length, 0)} 个党支部`, icon: Shield, colorVar: 'var(--status-bad)' },
+    { path: '/economy', moduleIdx: 2, title: '经济发展 · 产业社区', desc: '规上企业、重点楼宇一楼一档与第 18 社区畅和产业社区专题', metric: `${totals.value.ent.toLocaleString()} 家主体`, icon: Database, colorVar: 'var(--chart-4)' },
+    { path: '/governance', moduleIdx: 3, title: '社会治理', desc: '12345 热线 24h 按期率、网格自办闭环、社区体检与警网联勤', metric: `${totals.value.openEvents.length} 件在办`, icon: Layers, colorVar: 'var(--chart-3)' },
+    { path: '/safety', moduleIdx: 4, title: '安全生产', desc: '17+1 社区隐患销号督办、重点属地场所盯防与防汛防火防控', metric: `${totals.value.hazardsOpen} 处待销号`, icon: BookOpen, colorVar: 'var(--chart-1)' },
+    { path: '/grid', title: '网格治理中心（公共）', desc: '事件与 12345 闭环、轨迹防挂机、工作量打印、权责规则与立体房态', metric: `${totals.value.gridStaff} 名网格员`, icon: Smartphone, colorVar: 'var(--chart-5)' },
+    { path: '/data-direct', title: '数据直达 · 一表通（公共）', desc: '跨科室分色活页宽表、字段规则校验、红绿核查与多表导出', metric: `${myTasks.value.length} 项任务`, icon: Table2, colorVar: 'var(--chart-2)' },
+    { path: '/xinchuang', title: '权限与安全保障（公共）', desc: '9 类岗位动态权限与大屏主题配置、离线矢量兜底与国密审计', metric: '权限实时生效', icon: Server, colorVar: 'var(--chart-6)' }
   ]
-  return all.filter((c) => allowed.includes(c.path))
+  return all.filter((c) => {
+    if (typeof c.moduleIdx === 'number' && !allowedMods.includes(c.moduleIdx)) return false
+    if (['/party', '/economy', '/governance', '/safety'].includes(c.path)) return true
+    return allowed.includes(c.path)
+  })
 })
 
 function openEvent(ev) {
+  if (!role.value.allowedRoutes?.includes('/grid')) {
+    showToast(`当前角色「${role.value.name}」仅限查看本条线概览，网格事件办理需在权限台开通授权`)
+    return
+  }
   router.push({ path: '/grid', query: { tab: 'triage', eventId: ev.id } })
 }
 </script>
@@ -102,13 +111,13 @@ function openEvent(ev) {
         </button>
       </section>
 
-      <!-- 门户首屏视觉核心：14 社区三维数字孪生沙盘视窗 + 实时态势速览 -->
+      <!-- 门户首屏视觉核心：18 社区（17 居民 + 畅和产业）三维数字孪生沙盘视窗 + 实时态势速览 -->
       <section class="portal-3d-hero">
         <div class="p3d-stage-card">
           <div class="p3d-head">
             <div class="p3d-title">
               <Box :size="16" class="p3d-ico" />
-              <strong>长河街道十四社区 · 三维立体态势沙盘</strong>
+              <strong>长河街道 17+1 社区 · 三维立体态势沙盘</strong>
               <span class="p3d-scope">{{ scope }}</span>
             </div>
             <div class="p3d-actions">
@@ -173,7 +182,7 @@ function openEvent(ev) {
             >
               返回全街道
             </button>
-            <button v-else type="button" class="btn sm ghost" @click="router.push('/cockpit')">全屏驾驶舱 ›</button>
+            <button v-else-if="role.allowedRoutes.includes('/cockpit')" type="button" class="btn sm ghost" @click="router.push('/cockpit')">全屏驾驶舱 ›</button>
           </div>
           <div class="panel-body p3d-side-body">
             <div class="p3d-kpi-4">
@@ -203,7 +212,7 @@ function openEvent(ev) {
 
             <div class="p3d-sub-head">
               <span>急难愁盼在办事项（{{ totals.openEvents.length }} 件）</span>
-              <button type="button" class="btn sm ghost" @click="router.push({ path: '/grid', query: { tab: 'triage' } })">全部 ›</button>
+              <button v-if="role.allowedRoutes.includes('/grid')" type="button" class="btn sm ghost" @click="router.push({ path: '/grid', query: { tab: 'triage' } })">全部 ›</button>
             </div>
             <div class="brief-list p3d-ev-list">
               <button
@@ -237,7 +246,7 @@ function openEvent(ev) {
             <span class="pc-ico" :style="{ '--ico-color': m.colorVar }">
               <component :is="m.icon" :size="18" />
             </span>
-            <strong class="pc-title">{{ m.title }}</strong>
+            <strong class="pc-title" :title="m.title">{{ m.title }}</strong>
             <span class="pc-metric num">{{ m.metric }}</span>
           </div>
           <p class="pc-desc">{{ m.desc }}</p>
@@ -248,7 +257,7 @@ function openEvent(ev) {
         <section class="panel">
           <div class="panel-head">
             <h2>{{ visibleComms.length }} 社区治理态势快览</h2>
-            <button type="button" class="btn sm ghost" @click="router.push('/data-hub')">进入数据中枢 ›</button>
+            <button v-if="role.allowedRoutes.includes('/data-hub')" type="button" class="btn sm ghost" @click="router.push('/data-hub')">进入数据中枢 ›</button>
           </div>
           <div class="table-wrapper" tabindex="0" role="region" aria-label="社区运行速览">
             <table class="data-table">
@@ -281,7 +290,7 @@ function openEvent(ev) {
         <section class="panel">
           <div class="panel-head">
             <h2>急难愁盼待办与警网通报</h2>
-            <button type="button" class="btn sm ghost" @click="router.push({ path: '/grid', query: { tab: 'triage' } })">全部事件 ›</button>
+            <button v-if="role.allowedRoutes.includes('/grid')" type="button" class="btn sm ghost" @click="router.push({ path: '/grid', query: { tab: 'triage' } })">全部事件 ›</button>
           </div>
           <div class="panel-body brief-list">
             <button
@@ -337,7 +346,7 @@ function openEvent(ev) {
         <section class="panel">
           <div class="panel-head">
             <h2><AlertTriangle :size="15" style="color: var(--bad)" /> 我的待办与退回补充事项</h2>
-            <button type="button" class="btn sm primary" @click="router.push('/mobile')">掌上快报 ›</button>
+            <button v-if="role.allowedRoutes.includes('/mobile')" type="button" class="btn sm primary" @click="router.push('/mobile')">掌上快报 ›</button>
           </div>
           <div class="panel-body brief-list">
             <div
@@ -352,7 +361,7 @@ function openEvent(ev) {
               </div>
               <small v-if="ev.returnReason" style="color: var(--bad)">退回意见：{{ ev.returnReason }}</small>
               <small v-else>{{ ev.community }} · {{ ev.grid }} · 责任方：{{ ev.owner }}</small>
-              <div style="margin-top: 8px; display: flex; justify-content: flex-end">
+              <div v-if="role.allowedRoutes.includes('/grid')" style="margin-top: 8px; display: flex; justify-content: flex-end">
                 <button type="button" class="btn sm primary" @click="openEvent(ev)">立即进入办理</button>
               </div>
             </div>
@@ -362,7 +371,7 @@ function openEvent(ev) {
         <section class="panel">
           <div class="panel-head">
             <h2><Bell :size="15" style="color: var(--primary)" /> 我的数据直达采集任务</h2>
-            <button type="button" class="btn sm" @click="router.push('/data-direct')">三态填报台 ›</button>
+            <button v-if="role.allowedRoutes.includes('/data-direct')" type="button" class="btn sm" @click="router.push({ path: '/data-direct', query: { tab: 'fill' } })">三态填报台 ›</button>
           </div>
           <div class="panel-body brief-list">
             <div v-for="tk in myTasks" :key="tk.id" class="brief-row">
@@ -374,7 +383,7 @@ function openEvent(ev) {
               <div class="progress-track" style="margin: 8px 0">
                 <div class="progress-fill ok" :style="{ width: Math.round((tk.doneCount / tk.totalTarget) * 100) + '%' }"></div>
               </div>
-              <div style="display: flex; justify-content: flex-end">
+              <div v-if="role.allowedRoutes.includes('/data-direct')" style="display: flex; justify-content: flex-end">
                 <button type="button" class="btn sm" @click="router.push({ path: '/data-direct', query: { tab: 'fill' } })">前往在线填报</button>
               </div>
             </div>
@@ -394,7 +403,7 @@ function openEvent(ev) {
             <span class="pc-ico" :style="{ '--ico-color': m.colorVar }">
               <component :is="m.icon" :size="18" />
             </span>
-            <strong class="pc-title">{{ m.title }}</strong>
+            <strong class="pc-title" :title="m.title">{{ m.title }}</strong>
             <span class="pc-metric num">{{ m.metric }}</span>
           </div>
           <p class="pc-desc">{{ m.desc }}</p>
@@ -428,11 +437,13 @@ function openEvent(ev) {
   margin: 0;
   font-size: 14px;
   line-height: 1.65;
+  color: var(--cta-ink, #fcfbf9);
 }
 
 .mb-summary strong {
   color: var(--accent-dot, var(--dot-ok));
   font-size: 16.5px;
+  font-weight: 700;
   margin: 0 2px;
 }
 
@@ -658,6 +669,8 @@ function openEvent(ev) {
 }
 
 .portal-card {
+  min-width: 0;
+  overflow: hidden;
   text-align: left;
   padding: 14px 16px;
   border-radius: var(--r-card);
@@ -677,7 +690,8 @@ function openEvent(ev) {
 .pc-head {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
+  min-width: 0;
   margin-bottom: 8px;
 }
 
@@ -693,15 +707,20 @@ function openEvent(ev) {
 }
 
 .pc-title {
-  font-size: 14px;
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
   font-weight: 650;
   color: var(--ink);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .pc-metric {
+  flex-shrink: 0;
   margin-left: auto;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 650;
   color: var(--brand-text);
   background: var(--primary-soft);

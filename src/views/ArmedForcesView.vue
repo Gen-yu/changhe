@@ -20,6 +20,7 @@ import { buildScenePhoto } from '../utils/sampleImages'
 
 const role = computed(() => getCurrentRole())
 const scope = computed(() => getEffectiveCommunity())
+const totalMilitia = computed(() => COMMUNITIES.reduce((a, c) => a + (c.armed?.militia || 0), 0))
 
 const activeTopic = ref('party') // party | militia | recruit | mobilize | education
 const armedMapView = ref('city3d') // city3d | flat
@@ -166,7 +167,7 @@ function submitMaterial() {
 
 <template>
   <AppShell title="数字武装" subtitle="党管武装、民兵组织、征兵工作、国防动员与国防教育五专题">
-    <!-- 顶部共用：五专题切换 + 14社区中文检索 + 管理员维护入口 -->
+    <!-- 顶部共用：五专题切换 + 18社区中文检索 + 管理员维护入口 -->
     <section class="armed-bar">
       <div class="ab-topics">
         <button
@@ -250,7 +251,7 @@ function submitMaterial() {
         </section>
 
         <section class="panel map-mid-panel">
-          <div class="panel-head"><h2>书记调研与走访慰问足迹图</h2><small>14 社区红星覆盖</small></div>
+          <div class="panel-head"><h2>书记调研与走访慰问足迹图</h2><small>{{ COMMUNITIES.length }} 社区红星覆盖</small></div>
           <div class="armed-map-box">
             <ChangheCity3D
               v-if="armedMapView === 'city3d'"
@@ -317,7 +318,7 @@ function submitMaterial() {
         <div class="panel-body squad-bar">
           <button type="button" class="sb-total sb-btn" title="点击查看全街道基干民兵花名册" @click="openMilitiaRoster('')">
             <span>全街道基干民兵在编（点击查名册）</span>
-            <strong class="num" style="color: var(--army-green)">336 <small>人 / 14 社区民兵连</small></strong>
+            <strong class="num" style="color: var(--army-green)">{{ totalMilitia }} <small>人 / {{ COMMUNITIES.length }} 社区民兵连</small></strong>
           </button>
           <div class="sb-items">
             <button
@@ -338,7 +339,7 @@ function submitMaterial() {
       <div class="militia-2col">
         <section class="panel map-mid-panel">
           <div class="panel-head">
-            <h2>14 个社区民兵连旗标分布图</h2>
+            <h2>{{ COMMUNITIES.length }} 个社区民兵连旗标分布图</h2>
             <span class="tag st-army">点击任意旗标「点旗验兵」查看编成与授权花名册</span>
           </div>
           <div class="armed-map-box tall">
@@ -448,7 +449,7 @@ function submitMaterial() {
 
       <div class="grid-2">
         <section class="panel map-mid-panel">
-          <div class="panel-head"><h2>14 个社区兵役登记服务处人数热标图</h2><small>绿达标 / 蓝稳步 / 橙督导</small></div>
+          <div class="panel-head"><h2>{{ COMMUNITIES.length }} 个社区兵役登记服务处人数热标图</h2><small>绿达标 / 蓝稳步 / 橙督导</small></div>
           <div class="armed-map-box">
             <ChangheCity3D
               v-if="armedMapView === 'city3d'"

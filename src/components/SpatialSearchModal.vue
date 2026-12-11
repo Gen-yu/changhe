@@ -32,7 +32,7 @@ const CAMERA_SHORTCUTS = [
   { id: 'cam-bridge', kind: 'camera', preset: 'bridge', title: '岔河实景桥景', sub: '东方红路桥面与岔河实时倒影', badge: '低空机位' },
   { id: 'cam-park', kind: 'camera', preset: 'park', title: '长河公园大湖', sub: '滨河湖面与环湖生态林木群落', badge: '生态机位' },
   { id: 'cam-xingkai', kind: 'camera', preset: 'xingkai', title: '星凯商圈楼群', sub: '星凯国际广场与核心商务区', badge: '经济机位' },
-  { id: 'cam-hero', kind: 'camera', preset: 'hero', title: '长河街道全景鸟瞰', sub: '全境十四社区与指挥中心总览', badge: '全景机位' }
+  { id: 'cam-hero', kind: 'camera', preset: 'hero', title: '长河街道全景鸟瞰', sub: '全境 17+1 社区与指挥中心总览', badge: '全景机位' }
 ]
 
 const roleScope = computed(() => getCurrentRole().scope || '全街道')

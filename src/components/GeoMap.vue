@@ -2,7 +2,7 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { COMMUNITIES, store } from '../store/appStore'
+import { COMMUNITIES, store, OVERVIEW_STATUS_META, getCommunityRealtimeStatus } from '../store/appStore'
 import {
   CHANGHE_OUTER_BOUNDARY,
   CHANGHE_PARKS,
@@ -93,29 +93,45 @@ const RIVERS = [
 
 // 5 专题矿彩低饱和分级色阶（浅色宣瓷 / 深色指挥舱）
 const SLICE_PALETTES = {
+  overview: {
+    title: '全域总览 · 实时运行态势',
+    unit: '运行状态',
+    ticks: OVERVIEW_STATUS_META.map((m) => m.label),
+    light: OVERVIEW_STATUS_META.map((m) => m.light),
+    dark: OVERVIEW_STATUS_META.map((m) => m.dark),
+    selStroke: ['#0f766e', '#5eead4']
+  },
   safety: {
-    title: '治理体检 · 隐患态势',
-    unit: '社区等级',
+    title: '安全生产 · 隐患态势',
+    unit: '安全等级',
     ticks: ['标杆', '平稳', '关注', '督办'],
     light: ['#cbe4d6', '#e6efe0', '#f5d79b', '#e8947d'],
     dark: ['#174d41', '#1c3844', '#6e4d18', '#7a2622'],
     selStroke: ['#a81b26', '#f3d7a0']
   },
   party: {
-    title: '党建引领 · 在册党员',
+    title: '党的建设 · 在册党员',
     unit: '人',
-    ticks: ['<140', '140+', '170+', '210+'],
+    ticks: ['<155', '155+', '185+', '215+'],
     light: ['#f7e6df', '#eec4b6', '#dc8c7a', '#c44b42'],
     dark: ['#3a1e24', '#5c262d', '#852e34', '#b3363b'],
     selStroke: ['#8f131d', '#f7d99c']
   },
   economy: {
-    title: '经济脉动 · 规上产值',
+    title: '经济发展 · 规上产值',
     unit: '亿元',
-    ticks: ['<10', '10+', '14+', '20+'],
+    ticks: ['<12', '12+', '18+', '30+'],
     light: ['#f6ecd6', '#ebd29e', '#d9ae63', '#be8632'],
     dark: ['#2e2618', '#4f3d1d', '#785921', '#a67828'],
     selStroke: ['#8a560f', '#f6d48b']
+  },
+  governance: {
+    title: '社会治理 · 热线办结率',
+    unit: '%',
+    ticks: ['<93%', '93%+', '96%+', '97.5%+'],
+    light: ['#e2efff', '#bfdbfe', '#93c5fd', '#60a5fa'],
+    dark: ['#172554', '#1e3a8a', '#1d4ed8', '#2563eb'],
+    selStroke: ['#1d4ed8', '#93c5fd']
   },
   eco: {
     title: '生态防汛 · 风险指数',
@@ -146,16 +162,26 @@ const currentLegend = computed(() => {
 })
 
 function getCommunityLevel(c, slice) {
+  if (slice === 'overview') {
+    return getCommunityRealtimeStatus(c, props.events, store.patrolRecords, store.patrolThreshold).level
+  }
   if (slice === 'party') {
-    if (c.party >= 210) return 3
-    if (c.party >= 170) return 2
-    if (c.party >= 140) return 1
+    if (c.party >= 215) return 3
+    if (c.party >= 185) return 2
+    if (c.party >= 155) return 1
     return 0
   }
   if (slice === 'economy') {
-    if (c.biz.revenue >= 20) return 3
-    if (c.biz.revenue >= 14) return 2
-    if (c.biz.revenue >= 10) return 1
+    if (c.biz.revenue >= 30) return 3
+    if (c.biz.revenue >= 18) return 2
+    if (c.biz.revenue >= 12) return 1
+    return 0
+  }
+  if (slice === 'governance') {
+    const rate = c.gov?.hotlineOnTime ?? c.gov?.passRate ?? 95
+    if (rate >= 97.5) return 3
+    if (rate >= 96.0) return 2
+    if (rate >= 93.0) return 1
     return 0
   }
   if (slice === 'eco') {
@@ -172,7 +198,7 @@ function getCommunityLevel(c, slice) {
     if (sum >= 120) return 1
     return 0
   }
-  // safety 默认治理体检
+  // safety 默认安全隐患态势
   const openHz = c.safety.hazards - c.safety.fixed
   if (c.health === 'bad') return 3
   if (c.health === 'warn') return 2
@@ -181,8 +207,12 @@ function getCommunityLevel(c, slice) {
 }
 
 function getCommunityMetricChip(c, slice) {
+  if (slice === 'overview') {
+    return getCommunityRealtimeStatus(c, props.events, store.patrolRecords, store.patrolThreshold).chip
+  }
   if (slice === 'party') return `${c.party}党员`
-  if (slice === 'economy') return `${c.biz.revenue}亿`
+  if (slice === 'economy') return c.isIndustrial ? `楼宇${c.biz.revenue}亿` : `${c.biz.revenue}亿`
+  if (slice === 'governance') return `热线${c.gov?.hotlineOnTime ?? c.gov?.passRate}%`
   if (slice === 'eco') return `涝${c.env.floodPts}火${c.env.firePts}`
   if (slice === 'aid') {
     const sum = c.special.elderAlone + c.special.lowIncome + c.special.disabled + c.special.veteran
@@ -237,46 +267,33 @@ function layoutCommunityLabels() {
     const hqPt = map.latLngToContainerPoint(HQ_COORD)
     placed.push({ x: hqPt.x, y: hqPt.y + 8, bw: 80, bh: 48 })
   }
-  const cands = [
-    [0, 0],
-    [0, -28],
-    [0, 28],
-    [-46, -24],
-    [46, -24],
-    [-46, 24],
-    [46, 24],
-    [82, 0],
-    [-82, 0],
-    [0, -56],
-    [0, 56],
-    [82, -30],
-    [-82, -30],
-    [82, 30],
-    [-82, 30],
-    [0, -84],
-    [0, 84],
-    [-108, -26],
-    [108, -26]
-  ]
-  const hits = (cx, cy, bw, bh) =>
-    placed.some((p) => Math.abs(cx - p.x) < (bw + p.bw) * 0.5 + 5 && Math.abs(cy - p.y) < (bh + p.bh) * 0.5 + 4)
+  const hits = (cx, cy, bw, bh, padX, padY) =>
+    placed.some((p) => Math.abs(cx - p.x) < (bw + p.bw) * 0.5 + padX && Math.abs(cy - p.y) < (bh + p.bh) * 0.5 + padY)
 
-  const sorted = [...communityLabelItems].sort((a, b) => (b.isSel ? 1 : 0) - (a.isSel ? 1 : 0))
+  // 方案 A：锚点锁死社区原始坐标（0 偏移、0 瞬移），按固定业务优先级碰撞检测，拥挤时带迟滞柔和淡隐
+  const getPriority = (item) =>
+    (item.isSel ? 1000 : 0) +
+    (item.staffCount > 0 ? 120 : 0) +
+    (item.health === 'bad' ? 60 : item.health === 'warn' ? 30 : 0) +
+    (item.isIndustrial ? 15 : 0) -
+    (item.orderIdx || 0) * 0.1
+
+  const sorted = [...communityLabelItems].sort((a, b) => getPriority(b) - getPriority(a))
   sorted.forEach((item) => {
     const anchorPt = map.latLngToContainerPoint(item.baseLatLng)
-    let chosenX = anchorPt.x
-    let chosenY = anchorPt.y
-    for (const [dx, dy] of cands) {
-      const tx = anchorPt.x + dx
-      const ty = anchorPt.y + dy
-      if (!hits(tx, ty, item.bw, item.bh)) {
-        chosenX = tx
-        chosenY = ty
-        break
-      }
+    const padX = item.wasShown ? 2 : 10
+    const padY = item.wasShown ? 2 : 8
+    const shown = item.isSel || !hits(anchorPt.x, anchorPt.y, item.bw, item.bh, padX, padY)
+    item.wasShown = shown
+    const el = item.marker.getElement()
+    if (el) {
+      const wrap = el.firstElementChild
+      if (wrap) wrap.style.opacity = shown ? '1' : '0'
+      el.style.pointerEvents = shown ? 'auto' : 'none'
     }
-    placed.push({ x: chosenX, y: chosenY, bw: item.bw, bh: item.bh })
-    item.marker.setLatLng(map.containerPointToLatLng([chosenX, chosenY]))
+    if (shown) {
+      placed.push({ x: anchorPt.x, y: anchorPt.y, bw: item.bw, bh: item.bh })
+    }
   })
 }
 
@@ -739,22 +756,26 @@ function renderDataLayers(shouldFitView = true) {
 
   // 4. 14 社区立体数据标牌（含微型强度条 + 督办社区脉冲警戒环 + 屏幕空间防重叠）
   if (props.mode !== 'armed' && props.mode !== 'patrol') {
-    COMMUNITIES.forEach((c) => {
+    COMMUNITIES.forEach((c, idx) => {
       const isSel = props.selectedCommunity === c.name
       const lvl = getCommunityLevel(c, props.slice)
-      const toneBar = (isDark ? pal.dark : pal.light)[Math.min(3, Math.max(1, lvl))]
+      const isOverview = props.slice === 'overview'
+      const toneBar = isOverview
+        ? OVERVIEW_STATUS_META[lvl].color
+        : (isDark ? pal.dark : pal.light)[Math.min(3, Math.max(1, lvl))]
       const chipText = getCommunityMetricChip(c, props.slice)
-      const isAlert = props.slice === 'safety' && c.health !== 'ok'
+      const isAlert = (props.slice === 'safety' && c.health !== 'ok') || (isOverview && lvl >= 2)
       const dotCol = c.health === 'bad' ? '#dc2626' : c.health === 'warn' ? '#d97706' : '#1b8a5a'
       const barPct = Math.min(100, Math.max(24, (lvl + 1) * 24))
 
-      if (isGov && c.health === 'bad' && props.slice === 'safety') {
+      if (isGov && ((c.health === 'bad' && props.slice === 'safety') || (isOverview && lvl === 3))) {
+        const ringCol = isOverview ? '#be185d' : '#dc2626'
         L.circle(c.center, {
           radius: 420,
-          color: '#dc2626',
+          color: ringCol,
           weight: 1.5,
           dashArray: '4 4',
-          fillColor: '#dc2626',
+          fillColor: ringCol,
           fillOpacity: isDark ? 0.16 : 0.10,
           interactive: false
         }).addTo(dataGroup)
@@ -768,7 +789,7 @@ function renderDataLayers(shouldFitView = true) {
       const chipColor = isSel
         ? '#fde8c2'
         : isAlert
-          ? (c.health === 'bad' ? '#dc2626' : '#b86b00')
+          ? (isOverview ? (lvl === 3 ? '#be185d' : '#9333ea') : (c.health === 'bad' ? '#dc2626' : '#b86b00'))
           : (isDark ? '#c5d1e0' : '#5e544f')
 
       const offset = CHANGHE_LABEL_OFFSETS[c.name] || [0, 0]
@@ -784,13 +805,17 @@ function renderDataLayers(shouldFitView = true) {
         zIndexOffset: isSel ? 540 : 140,
         icon: L.divIcon({
           className: '',
-          html: `<div style="display:flex;justify-content:center;width:100%"><div style="display:inline-flex;flex-direction:column;gap:2px;background:${labelBg};color:${labelFg};border:1px solid ${labelBorder};border-left:3px solid ${barColor};padding:2.5px 7px 3px 6px;border-radius:5px;font-size:11px;font-weight:680;white-space:nowrap;box-shadow:0 3px 10px rgba(0,0,0,${isDark ? 0.45 : 0.16})"><div style="display:flex;align-items:center;gap:4px"><span>${shortName}</span>${isGov ? `<em style="font-style:normal;font-size:9.5px;font-weight:650;color:${chipColor};padding-left:4px;border-left:1px solid ${isSel ? 'rgba(255,255,255,0.28)' : 'rgba(128,128,128,0.26)'}">${chipText}</em>` : ''}${staffCountSlot}</div>${isGov ? `<span style="display:block;width:100%;height:2px;border-radius:2px;background:${isSel ? 'rgba(255,255,255,0.22)' : 'rgba(128,128,128,0.16)'};overflow:hidden"><i style="display:block;height:100%;width:${barPct}%;background:${barColor};border-radius:2px"></i></span>` : ''}</div></div>`,
+          html: `<div style="display:flex;justify-content:center;width:100%;transition:opacity 0.18s ease"><div style="display:inline-flex;flex-direction:column;gap:2px;background:${labelBg};color:${labelFg};border:1px solid ${labelBorder};border-left:3px solid ${barColor};padding:2.5px 7px 3px 6px;border-radius:5px;font-size:11px;font-weight:680;white-space:nowrap;box-shadow:0 3px 10px rgba(0,0,0,${isDark ? 0.45 : 0.16})"><div style="display:flex;align-items:center;gap:4px"><span>${shortName}</span>${isGov ? `<em style="font-style:normal;font-size:9.5px;font-weight:650;color:${chipColor};padding-left:4px;border-left:1px solid ${isSel ? 'rgba(255,255,255,0.28)' : 'rgba(128,128,128,0.26)'}">${chipText}</em>` : ''}${staffCountSlot}</div>${isGov ? `<span style="display:block;width:100%;height:2px;border-radius:2px;background:${isSel ? 'rgba(255,255,255,0.22)' : 'rgba(128,128,128,0.16)'};overflow:hidden"><i style="display:block;height:100%;width:${barPct}%;background:${barColor};border-radius:2px"></i></span>` : ''}</div></div>`,
           iconSize: [bw, bh],
           iconAnchor: [Math.round(bw / 2), Math.round(bh / 2)]
         })
       }).addTo(dataGroup)
       const item = {
         marker, baseLatLng: pos, bw, bh, isSel, community: c.name, baseWidth: bw,
+        health: c.health,
+        isIndustrial: Boolean(c.isIndustrial),
+        orderIdx: idx,
+        wasShown: true,
         countEl: staffCountSlot ? marker.getElement().querySelector('.geo-staff-count') : null,
         staffCount: 0
       }
@@ -1083,6 +1108,9 @@ onMounted(() => {
     resizeObserver.observe(mapEl.value)
   }
   document.addEventListener('fullscreenchange', handleFullscreenOrResize)
+  window.addEventListener('keydown', onGeoWasdKeyDown)
+  window.addEventListener('keyup', onGeoWasdKeyUp)
+  window.addEventListener('blur', clearGeoWasdKeys)
   initialFitTimer = setTimeout(() => {
     map.invalidateSize()
     fitSafeBounds()
@@ -1126,11 +1154,16 @@ const geoEventsSig = computed(() => {
   return s
 })
 
+const geoPatrolSig = computed(() =>
+  `${store.patrolThreshold}|${(store.patrolRecords || []).map((p) => `${p.id}:${p.stayMinutes}:${p.superviseStatus}`).join(',')}`
+)
+
 watch(
   () => [
     props.selectedCommunity,
     props.slice,
     geoEventsSig.value,
+    geoPatrolSig.value,
     props.armedTopic,
     props.mobilizeLayer,
     props.patrolRecord?.id,
@@ -1138,7 +1171,7 @@ watch(
     props.patrolThreshold,
     props.singleEvent?.id
   ],
-  ([newSel, , , , , newPatrolId, , , newSingleId], [oldSel, , , , , oldPatrolId, , , oldSingleId] = []) => {
+  ([newSel, , , , , , newPatrolId, , , newSingleId], [oldSel, , , , , , oldPatrolId, , , oldSingleId] = []) => {
     // 仅当社区/单点/巡查记录切换时才重新 fitSafeBounds，切专题或步进不引发视野重算
     const needFit = newSel !== oldSel || newPatrolId !== oldPatrolId || newSingleId !== oldSingleId
     renderDataLayers(needFit)
@@ -1250,8 +1283,100 @@ watch(
   }
 )
 
+const geoWasdKeys = { w: false, a: false, s: false, d: false, shift: false }
+let geoWasdVx = 0
+let geoWasdVy = 0
+let geoWasdRafId = null
+let geoWasdLastMs = 0
+
+function clearGeoWasdKeys() {
+  geoWasdKeys.w = false
+  geoWasdKeys.a = false
+  geoWasdKeys.s = false
+  geoWasdKeys.d = false
+  geoWasdKeys.shift = false
+  geoWasdVx = 0
+  geoWasdVy = 0
+  if (geoWasdRafId !== null) {
+    cancelAnimationFrame(geoWasdRafId)
+    geoWasdRafId = null
+  }
+}
+
+function canHandleGeoWasd(e) {
+  if (!map || !mapEl.value || mapEl.value.offsetParent === null) return false
+  if (e.ctrlKey || e.metaKey || e.altKey) return false
+  const t = e.target
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return false
+  if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return false
+  return true
+}
+
+function stepGeoWasd(now) {
+  if (!map) {
+    geoWasdRafId = null
+    return
+  }
+  const dt = Math.min(0.05, Math.max(0.004, (now - geoWasdLastMs) / 1000))
+  geoWasdLastMs = now
+  const ix = (geoWasdKeys.d ? 1 : 0) - (geoWasdKeys.a ? 1 : 0)
+  const iy = (geoWasdKeys.s ? 1 : 0) - (geoWasdKeys.w ? 1 : 0)
+  const hasInput = ix !== 0 || iy !== 0
+  let tvx = 0
+  let tvy = 0
+  if (hasInput) {
+    const len = Math.hypot(ix, iy) || 1
+    const speed = geoWasdKeys.shift ? 820 : 460
+    tvx = (ix / len) * speed
+    tvy = (iy / len) * speed
+  }
+  const damp = 1 - Math.exp(-(hasInput ? 11 : 13) * dt)
+  geoWasdVx += (tvx - geoWasdVx) * damp
+  geoWasdVy += (tvy - geoWasdVy) * damp
+
+  if (!hasInput && Math.hypot(geoWasdVx, geoWasdVy) < 8) {
+    geoWasdVx = 0
+    geoWasdVy = 0
+    geoWasdRafId = null
+    layoutCommunityLabels()
+    return
+  }
+  map.panBy([geoWasdVx * dt, geoWasdVy * dt], { animate: false })
+  geoWasdRafId = requestAnimationFrame(stepGeoWasd)
+}
+
+function onGeoWasdKeyDown(e) {
+  if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+    geoWasdKeys.shift = true
+    return
+  }
+  const key = e.code === 'KeyW' ? 'w' : e.code === 'KeyA' ? 'a' : e.code === 'KeyS' ? 's' : e.code === 'KeyD' ? 'd' : ''
+  if (!key || !canHandleGeoWasd(e)) return
+  e.preventDefault()
+  geoWasdKeys[key] = true
+  if (geoWasdRafId === null) {
+    geoWasdLastMs = performance.now()
+    geoWasdRafId = requestAnimationFrame(stepGeoWasd)
+  }
+}
+
+function onGeoWasdKeyUp(e) {
+  if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+    geoWasdKeys.shift = false
+    return
+  }
+  if (e.code === 'KeyW') geoWasdKeys.w = false
+  else if (e.code === 'KeyA') geoWasdKeys.a = false
+  else if (e.code === 'KeyS') geoWasdKeys.s = false
+  else if (e.code === 'KeyD') geoWasdKeys.d = false
+}
+
 onBeforeUnmount(() => {
   clearTimeout(initialFitTimer)
+  clearGeoWasdKeys()
+  window.removeEventListener('keydown', onGeoWasdKeyDown)
+  window.removeEventListener('keyup', onGeoWasdKeyUp)
+  window.removeEventListener('blur', clearGeoWasdKeys)
   document.removeEventListener('fullscreenchange', handleFullscreenOrResize)
   resizeObserver?.disconnect()
   resizeObserver = null

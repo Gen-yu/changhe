@@ -1230,10 +1230,15 @@ export function buildSafetyHazardsDrill(communities, scope, initialStatus = '', 
   }
 }
 
-// 13. 基干民兵编成花名册（数字武装模块拓展，精确 336 人，分队口径与 squadStructure 100% 一致，遵循权限脱敏）
+// 13. 基干民兵编成花名册（数字武装模块拓展，按全街道 18 社区动态汇总，分队口径与 squadStructure 100% 一致，遵循权限脱敏）
 export function buildMilitiaRosterDrill(communities, scope, canViewRoster = true, initialSquad = '', initialCommunity = '') {
   const squads = ['综合应急排', '防汛抢险分队', '信息通信与无人机分队', '卫生救护与后勤保障分队']
-  const squadQuotas = [148, 86, 54, 48] // 合计 336 人，与全街道民兵分队统计 100% 一致
+  const totalMilitia = COMMUNITIES.reduce((a, c) => a + (c.armed?.militia || 0), 0)
+  const q0 = Math.round(totalMilitia * 0.44)
+  const q1 = Math.round(totalMilitia * 0.26)
+  const q2 = Math.round(totalMilitia * 0.16)
+  const q3 = Math.max(0, totalMilitia - q0 - q1 - q2)
+  const squadQuotas = [q0, q1, q2, q3] // 与全街道 18 社区民兵分队统计 100% 一致
   const specialties = {
     '综合应急排': ['工程抢险', '秩序维护', '应急处突'],
     '防汛抢险分队': ['冲锋舟操作', '防汛排涝', '堤坝巡查'],
@@ -1242,10 +1247,10 @@ export function buildMilitiaRosterDrill(communities, scope, canViewRoster = true
   }
   const trainStates = ['年度点验合格', '年度点验合格', '年度点验合格', '复训待考核']
 
-  // 按全局序列精确分配 148 / 86 / 54 / 48 个分队席位，并均匀分布到各社区
+  // 按全局序列精确分配各分队席位，并均匀分布到 18 个社区
   const globalSquadPool = []
   let remain = [...squadQuotas]
-  while (globalSquadPool.length < 336) {
+  while (globalSquadPool.length < totalMilitia) {
     for (let s = 0; s < squads.length; s++) {
       const batch = s === 0 ? 3 : s === 1 ? 2 : 1
       for (let b = 0; b < batch && remain[s] > 0; b++) {

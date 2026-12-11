@@ -2,7 +2,7 @@
 import { ref, shallowRef, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { COMMUNITIES, store } from '../store/appStore'
+import { COMMUNITIES, store, OVERVIEW_STATUS_META, getCommunityRealtimeStatus } from '../store/appStore'
 import { CHANGHE_OUTER_BOUNDARY, CHANGHE_LABEL_OFFSETS } from '../utils/changheGeo'
 import { createCockpitWaterfrontAsync, WATER_REFLECTION_LAYER } from '../utils/cockpitWaterfront'
 import amapPolyData from '../utils/changheAmapPolygons.json'
@@ -107,6 +107,69 @@ const hoveredLocal = ref('')
 const hoveredBuilding = shallowRef(null) // { bldg, x, y, openCount, chip }
 const hoveredPatrolIdx = ref(-1)
 const projectedLabels = shallowRef([])
+const commLabelShownMap = new Map()
+const entityLabelShownMap = new Map()
+let commOverviewQuiet = false
+
+// 键盘 WASD 平移地图状态（按当前视角朝向水平移动，带阻尼加减速与 Shift 加速）
+const WASD_WORLD_UP = new THREE.Vector3(0, 1, 0)
+const _wasdFwd = new THREE.Vector3()
+const _wasdRight = new THREE.Vector3()
+const _wasdTargetVel = new THREE.Vector3()
+const _wasdVel = new THREE.Vector3()
+const _wasdStep = new THREE.Vector3()
+const wasdKeys = { w: false, a: false, s: false, d: false, shift: false }
+
+function clearWasdKeys() {
+  wasdKeys.w = false
+  wasdKeys.a = false
+  wasdKeys.s = false
+  wasdKeys.d = false
+  wasdKeys.shift = false
+  _wasdVel.set(0, 0, 0)
+}
+
+function canHandleWasd(e) {
+  if (isDisposed || loading.value || props.paused || props.mode === 'login' || (narrowScreen?.matches && props.narrowPanelOpen)) return false
+  if (!camera || !controls || !controls.enablePan) return false
+  if (!rootEl.value || rootEl.value.offsetParent === null) return false
+  if (e.ctrlKey || e.metaKey || e.altKey) return false
+  const t = e.target
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return false
+  if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return false
+  return true
+}
+
+function onWasdKeyDown(e) {
+  if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+    wasdKeys.shift = true
+    return
+  }
+  const key = e.code === 'KeyW' ? 'w' : e.code === 'KeyA' ? 'a' : e.code === 'KeyS' ? 's' : e.code === 'KeyD' ? 'd' : ''
+  if (!key || !canHandleWasd(e)) return
+  e.preventDefault()
+  if (!wasdKeys[key]) {
+    wasdKeys[key] = true
+    isCamAnimating = false
+    cameraFlightAnim = null
+    staffGlide = null
+    staffWheelZoom = null
+    if (introCamAnim || introWaveAnim) finishIntroVisualsImmediately()
+    if (props.followStaffId) emit('stop-follow')
+    staticRenderNeeded = true
+  }
+}
+
+function onWasdKeyUp(e) {
+  if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+    wasdKeys.shift = false
+    return
+  }
+  if (e.code === 'KeyW') wasdKeys.w = false
+  else if (e.code === 'KeyA') wasdKeys.a = false
+  else if (e.code === 'KeyS') wasdKeys.s = false
+  else if (e.code === 'KeyD') wasdKeys.d = false
+}
 const projectedEntityLabels = shallowRef([])
 const projectedFloorTag = shallowRef(null)
 const projectedSingleLabel = shallowRef(null)
@@ -148,23 +211,35 @@ const activeHover = computed(() => props.hoveredCommunity || hoveredLocal.value)
 watch(hoveredLocal, (name) => emit('hover-community', name || ''))
 
 const SLICE_PALETTES = {
+  overview: {
+    title: '全域总览 · 实时运行态势',
+    unit: '运行状态',
+    ticks: OVERVIEW_STATUS_META.map((m) => m.label),
+    colors: OVERVIEW_STATUS_META.map((m) => m.color)
+  },
   safety: {
-    title: '治理体检 · 隐患态势',
-    unit: '社区等级',
+    title: '安全生产 · 隐患态势',
+    unit: '安全等级',
     ticks: ['标杆', '平稳', '关注', '督办'],
     colors: ['#2a8a5e', '#3d7ea6', '#d08417', '#c8402a']
   },
   party: {
-    title: '党建引领 · 在册党员',
+    title: '党的建设 · 在册党员',
     unit: '人',
-    ticks: ['<140', '140+', '170+', '210+'],
+    ticks: ['<155', '155+', '185+', '215+'],
     colors: ['#f59e8b', '#ef6c5d', '#dc3838', '#b81c28']
   },
   economy: {
-    title: '经济脉动 · 规上产值',
+    title: '经济发展 · 规上产值',
     unit: '亿元',
-    ticks: ['<10', '10+', '14+', '20+'],
+    ticks: ['<12', '12+', '18+', '30+'],
     colors: ['#d6be86', '#e0b354', '#e59a28', '#d97706']
+  },
+  governance: {
+    title: '社会治理 · 热线办结率',
+    unit: '%',
+    ticks: ['<93%', '93%+', '96%+', '97.5%+'],
+    colors: ['#93c5fd', '#60a5fa', '#2563eb', '#1d4ed8']
   },
   eco: {
     title: '生态防汛 · 风险指数',
@@ -186,16 +261,26 @@ const currentLegend = computed(() => {
 })
 
 function getCommunityLevel(c, slice) {
+  if (slice === 'overview') {
+    return getCommunityRealtimeStatus(c, props.events, store.patrolRecords, store.patrolThreshold).level
+  }
   if (slice === 'party') {
-    if (c.party >= 210) return 3
-    if (c.party >= 170) return 2
-    if (c.party >= 140) return 1
+    if (c.party >= 215) return 3
+    if (c.party >= 185) return 2
+    if (c.party >= 155) return 1
     return 0
   }
   if (slice === 'economy') {
-    if (c.biz.revenue >= 20) return 3
-    if (c.biz.revenue >= 14) return 2
-    if (c.biz.revenue >= 10) return 1
+    if (c.biz.revenue >= 30) return 3
+    if (c.biz.revenue >= 18) return 2
+    if (c.biz.revenue >= 12) return 1
+    return 0
+  }
+  if (slice === 'governance') {
+    const rate = c.gov?.hotlineOnTime ?? c.gov?.passRate ?? 95
+    if (rate >= 97.5) return 3
+    if (rate >= 96.0) return 2
+    if (rate >= 93.0) return 1
     return 0
   }
   if (slice === 'eco') {
@@ -220,8 +305,12 @@ function getCommunityLevel(c, slice) {
 }
 
 function getCommunityMetricChip(c, slice) {
+  if (slice === 'overview') {
+    return getCommunityRealtimeStatus(c, props.events, store.patrolRecords, store.patrolThreshold).chip
+  }
   if (slice === 'party') return `${c.party}党员`
-  if (slice === 'economy') return `${c.biz.revenue}亿`
+  if (slice === 'economy') return c.isIndustrial ? `楼宇${c.biz.revenue}亿` : `${c.biz.revenue}亿`
+  if (slice === 'governance') return `热线${c.gov?.hotlineOnTime ?? c.gov?.passRate}%`
   if (slice === 'eco') return `涝${c.env.floodPts}·火${c.env.firePts}`
   if (slice === 'aid') {
     const sum = c.special.elderAlone + c.special.lowIncome + c.special.disabled + c.special.veteran
@@ -2531,6 +2620,20 @@ function updateBuildingSemanticTexture() {
   const night = isNightScene.value
   const emgCareSet = new Set((props.emergencyInfo?.careBuildings || []).map((c) => c.index))
 
+  // 全域总览实时运行态势预计算（社区运行态映射 + 巡查超阈值滞留点坐标）
+  let commRtMap = null
+  let patrolAlertXZ = null
+  if (slice === 'overview') {
+    const th = Math.max(5, Number(store.patrolThreshold) || 30)
+    commRtMap = new Map()
+    COMMUNITIES.forEach((c) => {
+      commRtMap.set(c.name, getCommunityRealtimeStatus(c, props.events, store.patrolRecords, th))
+    })
+    patrolAlertXZ = (store.patrolRecords || [])
+      .filter((p) => Number(p.stayMinutes) > th && p.superviseStatus !== '已核实' && Array.isArray(p.stayCoord) && p.stayCoord.length === 2)
+      .map((p) => latLngToWorldXZ(p.stayCoord[0], p.stayCoord[1]))
+  }
+
   // 先写入不含 hover 的底色镜像（alpha=0 表示完全保留原有精调渐变白模）
   baseBldgColorData.fill(0)
 
@@ -2572,7 +2675,41 @@ function updateBuildingSemanticTexture() {
     }
 
     // 3. 按当前驾驶舱五章专题克制点睛（仅对真正有该业务特征的少数重点楼着色）
-    if (slice === 'safety') {
+    if (slice === 'overview') {
+      const openEvs = evs.filter((e) => e.stage !== '已办结')
+      if (openEvs.length > 0) {
+        const hasOverdue = openEvs.some((e) => Number(e.elapsedHours) > Number(e.deadlineHours))
+        const hasNear = openEvs.some((e) => {
+          const dl = Number(e.deadlineHours) || 24
+          const el = Number(e.elapsedHours) || 0
+          return (dl - el) <= 6 || e.source === '12345热线' || e.urgency === '紧急'
+        })
+        if (hasOverdue) setBasePx(i, 190, 24, 93, 0.88)
+        else if (hasNear) setBasePx(i, 147, 51, 234, 0.84)
+        else setBasePx(i, 99, 102, 241, 0.80)
+      } else {
+        const nearPatrolAlert = patrolAlertXZ && patrolAlertXZ.some(([px, pz]) => Math.hypot(b.cx - px, b.cz - pz) <= 12)
+        if (nearPatrolAlert) {
+          setBasePx(i, 190, 24, 93, 0.80)
+        } else {
+          const rt = commRtMap?.get(b.community)
+          const lv = rt ? rt.level : 0
+          if (lv === 3) {
+            if (b.baseHazard || b.isLandmark || b.category === 'public') setBasePx(i, 190, 24, 93, 0.78)
+            else if (b.category === 'commercial' || b.category === 'district' || i % 4 === 0) setBasePx(i, 214, 72, 132, 0.50)
+          } else if (lv === 2) {
+            if (b.baseHazard || b.isLandmark || b.category === 'public') setBasePx(i, 147, 51, 234, 0.74)
+            else if (b.category === 'commercial' || i % 5 === 0) setBasePx(i, 168, 96, 236, 0.46)
+          } else if (lv === 1) {
+            if (b.baseHazard || b.isLandmark || b.category === 'public') setBasePx(i, 99, 102, 241, 0.70)
+            else if (b.category === 'commercial' || i % 6 === 0) setBasePx(i, 124, 130, 242, 0.44)
+          } else {
+            if (b.isLandmark || b.category === 'public') setBasePx(i, 13, 148, 136, 0.64)
+            else if (b.floors >= 14 && i % 4 === 0) setBasePx(i, 45, 168, 156, 0.40)
+          }
+        }
+      }
+    } else if (slice === 'safety') {
       if (hasOpenEv) {
         setBasePx(i, 210, 56, 56, 0.84)
       } else if (b.baseHazard) {
@@ -2587,17 +2724,23 @@ function updateBuildingSemanticTexture() {
         setBasePx(i, 206, 98, 92, 0.48)
       }
     } else if (slice === 'economy') {
-      if (b.profileKey === 'commercial' || b.revenueYi >= 3.8) {
-        setBasePx(i, 208, 148, 46, 0.78)
+      if (b.community === '畅和产业社区' || b.profileKey === 'commercial' || b.revenueYi >= 3.8) {
+        setBasePx(i, 208, 148, 46, 0.80)
       } else if (b.category === 'commercial' || b.profileKey === 'district') {
         setBasePx(i, 218, 178, 98, 0.54)
       } else if (hasOpenEv) {
         setBasePx(i, 210, 56, 56, 0.72)
       }
+    } else if (slice === 'governance') {
+      if (hasOpenEv) {
+        setBasePx(i, 214, 58, 56, 0.80)
+      } else if (b.baseHazard) {
+        setBasePx(i, 42, 128, 212, 0.52)
+      }
     } else if (slice === 'eco') {
       if (b.floodNear) {
         setBasePx(i, 42, 146, 198, 0.64)
-      } else if (b.community === '芦李府社区' || b.community === '赵辛社区' || b.community === '岳庄社区') {
+      } else if (b.community === '小温社区' || b.community === '赵辛社区' || b.community === '岳庄社区') {
         if (b.baseHazard) setBasePx(i, 218, 114, 46, 0.60)
       }
     } else if (slice === 'aid') {
@@ -3205,32 +3348,22 @@ function updateProjectedLabels() {
         visible: pr.inFront && pr.x >= 18 && pr.x <= w - 18 && pr.y >= 22 && pr.y <= h - 22
       }
     })
-    // 屏幕空间两两防重叠错位（展开胶囊优先保位，碰撞时轻柔上下/左右错开）
+    // 方案 A：锚点锁死巡查点位坐标，不做离散跳槽；展开态优先显示，重叠未展开点位柔和隐藏
     const placed = []
     const sorted = [...rawItems].sort((a, b) => b.zIndex - a.zIndex)
     sorted.forEach((item) => {
       if (!item.visible) return
       const bw = item.expanded ? 116 : 28
-      const bh = item.expanded ? 28 : 28
-      let dx = 0
-      let dy = 0
-      const candidates = [
-        [0, 0], [0, -32], [0, 30], [72, -16], [-72, -16], [0, -62], [86, 18], [-86, 18]
-      ]
-      for (const [cx, cy] of candidates) {
-        const tx = Math.min(Math.max(bw / 2 + 8, item.ax + cx), w - bw / 2 - 8)
-        const ty = Math.min(Math.max(bh + 8, item.ay + cy), h - 18)
-        const hit = placed.some(
-          (p) => Math.abs(tx - p.x) < (bw + p.bw) * 0.48 && Math.abs(ty - p.y) < (bh + p.bh) * 0.56
-        )
-        if (!hit) {
-          dx = tx - item.ax
-          dy = ty - item.ay
-          break
-        }
+      const bh = 28
+      item.x = Math.round(item.ax * 2) / 2
+      item.y = Math.round(item.ay * 2) / 2
+      const hit = placed.some(
+        (p) => Math.abs(item.x - p.x) < (bw + p.bw) * 0.48 && Math.abs(item.y - p.y) < (bh + p.bh) * 0.56
+      )
+      if (!item.expanded && hit) {
+        item.visible = false
+        return
       }
-      item.x = Math.round(item.ax + dx)
-      item.y = Math.round(item.ay + dy)
       placed.push({ x: item.x, y: item.y, bw, bh })
     })
     projectedPatrolLabels.value = rawItems
@@ -3311,11 +3444,11 @@ function updateProjectedLabels() {
   }
   projectedArmedLabels.value = []
 
-  // 先投影指挥中心红牌并注册占位盒，保证社区铭牌与实体标签均与指挥中心保持干净避让
-  const hprNow = projectXZ(hqIntroX, 18.5, hqIntroZ, w, h)
+  // 先投影指挥中心红牌并注册占位盒（紧贴光柱菱形顶标 y=16.6，避免高空视差漂移）
+  const hprNow = projectXZ(hqIntroX, 16.6, hqIntroZ, w, h)
   const nextHqPos = {
-    x: Math.round(hprNow.x),
-    y: Math.round(hprNow.y),
+    x: Math.round(hprNow.x * 2) / 2,
+    y: Math.round(hprNow.y * 2) / 2,
     visible: hprNow.inFront && hprNow.x >= safeLeft && hprNow.x <= safeRight && hprNow.y >= safeTop && hprNow.y <= safeBottom
   }
   hqScreenPos.value = nextHqPos
@@ -3337,8 +3470,8 @@ function updateProjectedLabels() {
     }
   }
 
-  const hitsBox = (cx, cy, bw, bh, list) =>
-    list.some((p) => Math.abs(cx - p.x) < (bw + p.bw) * 0.5 + 6 && Math.abs(cy - p.y) < (bh + p.bh) * 0.5 + 5)
+  const hitsBox = (cx, cy, bw, bh, list, padX = 6, padY = 5) =>
+    list.some((p) => Math.abs(cx - p.x) < (bw + p.bw) * 0.5 + padX && Math.abs(cy - p.y) < (bh + p.bh) * 0.5 + padY)
 
   const placed = []
   if (nextHqPos.visible) {
@@ -3350,25 +3483,44 @@ function updateProjectedLabels() {
   const scoped = props.selectedCommunity !== '全街道'
   const cityOverview = isCockpit && !scoped && !props.tourRunning
   const overviewWeight = cityOverview ? staffOverviewWeight(distance) : 0
+  if (!cityOverview) commOverviewQuiet = false
+  else if (overviewWeight > 0.56) commOverviewQuiet = true
+  else if (overviewWeight < 0.44) commOverviewQuiet = false
   const summaryOpacity = isCockpit && staffLayerVisible.value && props.staffCommunityCounts
     ? 1 - staffPointOpacity(distance, scoped) : 0
   const next = []
+  let orderIdx = 0
   zoneEntries.forEach((entry, name) => {
     const c = entry.community
-    const pr = projectXZ(entry.centerXZ[0], 11, entry.centerXZ[1], w, h)
-    const visible = pr.inFront && pr.x >= safeLeft && pr.x <= safeRight && pr.y >= safeTop && pr.y <= safeBottom
+    // 贴地投影（y=0.6 + 居中锚定），彻底消除高空悬浮在 360° 旋转视角时产生的地面视差漂移
+    const pr = projectXZ(entry.centerXZ[0], 0.6, entry.centerXZ[1], w, h)
+    const inFrustum = pr.inFront && pr.x >= -140 && pr.x <= w + 140 && pr.y >= -80 && pr.y <= h + 80
+    const inSafeZone =
+      pr.inFront && pr.x >= safeLeft && pr.x <= safeRight && pr.y >= safeTop && pr.y <= safeBottom
 
     const isSel = props.selectedCommunity === name
     const isHov = activeHover.value === name
     const openHz = c.safety.hazards - c.safety.fixed
+    const rtStatus = props.slice === 'overview'
+      ? getCommunityRealtimeStatus(c, props.events, store.patrolRecords, store.patrolThreshold)
+      : null
     const sName = name.replace('社区', '')
     const chip = getCommunityMetricChip(c, props.slice)
     const count = summaryOpacity > 0.01 ? props.staffCommunityCounts[name] || 0 : 0
-    const quiet = count > 0 || (overviewWeight > 0.5 && !isSel && !isHov)
+    const quiet = count > 0 || (commOverviewQuiet && !isSel && !isHov)
     const countWidth = count ? String(count).length * 7 + 18 : 0
     const bw = quiet ? sName.length * 12 + 14 + countWidth : Math.round(sName.length * 13.5 + chip.length * 9.5 + 38) * (isSel ? 1.08 : 1)
     const bh = quiet ? 20 : isSel ? 32 : 28
+    const priority =
+      (isSel ? 1000 : 0) +
+      (isHov ? 900 : 0) +
+      (count > 0 ? 120 : 0) +
+      (rtStatus ? (rtStatus.level === 3 ? 65 : rtStatus.level === 2 ? 32 : 0) : (c.health === 'bad' ? 60 : c.health === 'warn' ? 30 : 0)) +
+      (c.isIndustrial ? 15 : 0) -
+      orderIdx * 0.1
+    orderIdx += 1
 
+    const heightOk = !isCockpit || camera.position.y > 135 || count > 0 || isSel
     next.push({
       name,
       shortName: sName,
@@ -3377,42 +3529,50 @@ function updateProjectedLabels() {
       count,
       countOpacity: summaryOpacity,
       health: c.health,
-      level: ['lead', 'ok', 'warn', 'bad'][getCommunityLevel(c, 'safety')],
-      hasAlert: props.slice === 'safety' && openHz > 0,
+      level: rtStatus ? `rt-${rtStatus.key}` : ['lead', 'ok', 'warn', 'bad'][getCommunityLevel(c, 'safety')],
+      hasAlert: rtStatus ? rtStatus.level === 3 : (props.slice === 'safety' && openHz > 0),
       isSel,
       isHov,
-      ax: pr.x,
-      ay: pr.y,
-      x: Math.round(pr.x),
-      y: Math.round(pr.y),
+      x: Math.round(pr.x * 2) / 2,
+      y: Math.round(pr.y * 2) / 2,
       bw,
       bh,
+      priority,
       zIndex: isSel ? 42 : isHov ? 34 : Math.round((1 - pr.z) * 20),
-      visible: visible && (!isCockpit || camera.position.y > 135 || count > 0 || isSel)
+      inFrustum,
+      canShow: inSafeZone && heightOk,
+      shown: false
     })
   })
 
-  // 14 社区铭牌按优先级微调错位，彻底杜绝被指挥中心红牌、底部控件或相邻社区压盖
-  const commCandidates = [[0, 0], [0, -30], [0, 30], [54, -18], [-54, -18], [72, 18], [-72, 18], [0, -56]]
+  // 方案 A：锚点完全锁死地理坐标（0 偏移、0 瞬移、贴地 0 视差），按固定业务优先级碰撞检测，拥挤或入禁入区时带迟滞柔和淡隐
   ;[...next]
-    .sort((a, b) => b.zIndex - a.zIndex)
+    .sort((a, b) => b.priority - a.priority)
     .forEach((lb) => {
-      if (!lb.visible) return
-      for (const [dx, dy] of commCandidates) {
-        const tx = Math.min(Math.max(safeLeft + lb.bw * 0.4, lb.ax + dx), safeRight - lb.bw * 0.4)
-        const ty = Math.min(Math.max(safeTop + lb.bh, lb.ay + dy), safeBottom)
-        const cy = ty - lb.bh * 0.5
-        if (!hitsBox(tx, cy, lb.bw, lb.bh, placed) && !hitsBox(tx, cy, lb.bw, lb.bh, hudBoxes)) {
-          lb.x = Math.round(tx)
-          lb.y = Math.round(ty)
-          break
-        }
+      if (!lb.canShow) {
+        lb.shown = false
+        commLabelShownMap.set(lb.name, false)
+        return
       }
-      placed.push({ x: lb.x, y: lb.y - lb.bh * 0.5, bw: lb.bw, bh: lb.bh })
+      const cy = lb.y
+      if (lb.isSel || lb.isHov) {
+        lb.shown = true
+      } else {
+        const wasShown = commLabelShownMap.get(lb.name) !== false
+        const padX = wasShown ? 2 : 10
+        const padY = wasShown ? 2 : 8
+        lb.shown =
+          !hitsBox(lb.x, cy, lb.bw, lb.bh, placed, padX, padY) &&
+          !hitsBox(lb.x, cy, lb.bw, lb.bh, hudBoxes, padX, padY)
+      }
+      commLabelShownMap.set(lb.name, lb.shown)
+      if (lb.shown) {
+        placed.push({ x: lb.x, y: cy, bw: lb.bw, bh: lb.bh })
+      }
     })
   projectedLabels.value = next
 
-  // 驾驶舱治理实体与小区投影标签（真实像素宽度防碰撞 + 避开左下角图例卡）
+  // 驾驶舱治理实体与小区投影标签（同步采用方案 A：精确锚定 3D 实体/地面，零跳槽、零视差漂移，碰撞时带迟滞柔和淡隐）
   if (isCockpit && camera) {
     const camY = camera.position.y
     const eLabels = []
@@ -3420,56 +3580,71 @@ function updateProjectedLabels() {
     const emgAidIds = new Set((props.emergencyInfo?.nearbyAids || []).map((a) => a.id))
     const selComm = props.selectedCommunity
     const buildingLabelOpacity = focusedOnPersonnel.value ? 0 : 1 - overviewWeight
+    let entOrder = 0
 
     if (cockpitLayers.value.landmarks) {
       cockpitEntitiesRef.landmarks.forEach((lm) => {
         if (selComm !== '全街道' && lm.community !== selComm) return
         const featured = props.selectedBuildingIndex === lm.buildingIndex || hoveredBldgIndex === lm.buildingIndex
         if (!featured && buildingLabelOpacity <= 0.01) return
-        const pr = projectXZ(lm.x, lm.y + 8, lm.z, w, h)
-        if (!pr.inFront || pr.x < safeLeft || pr.x > safeRight || pr.y < safeTop || pr.y > safeBottom) return
+        // 紧贴屋顶菱形顶标（lm.y + 4.5）正上方
+        const pr = projectXZ(lm.x, lm.y + 6.2, lm.z, w, h)
+        if (!pr.inFront || pr.x < -140 || pr.x > w + 140 || pr.y < -80 || pr.y > h + 80) return
+        const isSel = props.selectedBuildingIndex === lm.buildingIndex
+        const bw = String(lm.shortLabel || '').length * 11.5 + 28
+        const bh = 26
+        const x = Math.round(pr.x * 2) / 2
+        const y = Math.round(pr.y * 2) / 2
+        const inSafe = x - bw * 0.5 >= safeLeft && x + bw * 0.5 <= safeRight && y - bh >= safeTop && y <= safeBottom
         eLabels.push({
           key: lm.id,
           kind: 'landmark',
-          opacity: featured ? 1 : buildingLabelOpacity,
+          anchorCenter: false,
+          baseOpacity: featured ? 1 : buildingLabelOpacity,
           text: lm.shortLabel,
-          isSel: props.selectedBuildingIndex === lm.buildingIndex,
+          isSel,
           payload: lm,
-          ax: pr.x,
-          ay: pr.y,
-          x: Math.round(pr.x),
-          y: Math.round(pr.y),
-          bw: String(lm.shortLabel || '').length * 11.5 + 28,
-          bh: 26,
-          canNudge: true,
-          zIndex: props.selectedBuildingIndex === lm.buildingIndex ? 46 : 33
+          x,
+          y,
+          bw,
+          bh,
+          inSafe,
+          priority: (isSel ? 1000 : featured ? 900 : 320) - entOrder++ * 0.05,
+          zIndex: isSel ? 46 : 33,
+          shown: false
         })
       })
 
-      // 投影全街道真实小区次级铭牌（使用独立 estate 弱化样式，拉近镜头或聚焦社区时展开）
+      // 投影全街道真实小区次级铭牌（贴地 y=0.8 居中锚定，彻底消除旋转视角时的地面视差漂移）
       const maxEstates = selComm !== '全街道' ? 48 : camY <= 145 ? 48 : camY <= 215 ? 24 : 10
       ;(cockpitEntitiesRef.estates || []).slice(0, maxEstates).forEach((est) => {
         if (selComm !== '全街道' && est.community !== selComm) return
         const featured = props.selectedBuildingIndex === est.buildingIndex || hoveredBldgIndex === est.buildingIndex
         if (!featured && buildingLabelOpacity <= 0.01) return
-        const pr = projectXZ(est.x, est.y, est.z, w, h)
-        if (!pr.inFront || pr.x < safeLeft || pr.x > safeRight || pr.y < safeTop || pr.y > safeBottom) return
+        const pr = projectXZ(est.x, 0.8, est.z, w, h)
+        if (!pr.inFront || pr.x < -140 || pr.x > w + 140 || pr.y < -80 || pr.y > h + 80) return
         const isSel = props.selectedBuildingIndex === est.buildingIndex
+        const bw = String(est.name || '').length * 10.5 + 24
+        const bh = 23
+        const x = Math.round(pr.x * 2) / 2
+        const y = Math.round(pr.y * 2) / 2
+        const inSafe = x - bw * 0.5 >= safeLeft && x + bw * 0.5 <= safeRight && y - bh * 0.5 >= safeTop && y + bh * 0.5 <= safeBottom
         eLabels.push({
           key: est.id,
           kind: 'estate',
-          opacity: featured ? 1 : buildingLabelOpacity,
+          anchorCenter: true,
+          baseOpacity: featured ? 1 : buildingLabelOpacity,
           text: est.name,
           isSel,
           payload: est,
-          ax: pr.x,
-          ay: pr.y,
-          x: Math.round(pr.x),
-          y: Math.round(pr.y),
-          bw: String(est.name || '').length * 10.5 + 24,
-          bh: 23,
-          canNudge: true,
-          zIndex: isSel ? 45 : 25
+          x,
+          y,
+          bw,
+          bh,
+          inSafe,
+          priority: (isSel ? 980 : featured ? 880 : 120) - entOrder++ * 0.05,
+          zIndex: isSel ? 45 : 25,
+          shown: false
         })
       })
     }
@@ -3483,23 +3658,31 @@ function updateProjectedLabels() {
         const nearby = emgStaffIds.has(st.id)
         const alert = st.status === '滞留提醒'
         if (!selected && !hovered && !nearby) continue
-        const x = location.headX
-        const y = location.top - 5
-        if (x < safeLeft || x > safeRight || y < safeTop || y > safeBottom) continue
+        const x = Math.round(location.headX * 2) / 2
+        const y = Math.round((location.top - 5) * 2) / 2
+        if (x < -140 || x > w + 140 || y < -80 || y > h + 80) continue
         const distance = nearby ? props.emergencyInfo.nearbyStaff.find(person => person.id === st.id)?.distMeters : null
         const detail = nearby && distance != null && !selected ? `${distance}米` : alert ? `滞留${st.stayMinutes}分` : st.status
         const text = `${st.name} · ${detail}`
+        const bw = text.length * 11.2 + 20
+        const bh = 23
+        const inSafe = x - bw * 0.5 >= safeLeft && x + bw * 0.5 <= safeRight && y - bh >= safeTop && y <= safeBottom
         eLabels.push({
           key: st.id,
           kind: alert ? 'staff-alert' : st.status === '在办处置' ? 'staff-busy' : 'staff',
+          anchorCenter: false,
+          baseOpacity: 1,
           text,
           isSel: selected || hovered || nearby,
           payload: st,
-          ax: x, ay: y, x, y,
-          bw: text.length * 11.2 + 20,
-          bh: 23,
-          canNudge: !selected && !hovered,
-          zIndex: selected ? 50 : hovered ? 49 : nearby ? 45 : 38
+          x,
+          y,
+          bw,
+          bh,
+          inSafe,
+          priority: (selected ? 1100 : hovered ? 1050 : nearby ? 820 : 420) - entOrder++ * 0.05,
+          zIndex: selected ? 50 : hovered ? 49 : nearby ? 45 : 38,
+          shown: false
         })
       }
     }
@@ -3511,22 +3694,30 @@ function updateProjectedLabels() {
         const isSel = props.selectedEntityId === aid.id
         if (!inEmg && !isSel && !cockpitLayers.value.aid && camY > 240) return
         if (!inEmg && selComm !== '全街道' && aid.community !== selComm) return
-        const pr = projectXZ(aid.x, 15, aid.z, w, h)
-        if (!pr.inFront || pr.x < safeLeft || pr.x > safeRight || pr.y < safeTop || pr.y > safeBottom) return
+        // 紧贴翠绿方柱顶部（高 14 / 9.5 + 0.4）
+        const pr = projectXZ(aid.x, isSel || inEmg ? 14.8 : 10.3, aid.z, w, h)
+        if (!pr.inFront || pr.x < -140 || pr.x > w + 140 || pr.y < -80 || pr.y > h + 80) return
+        const bw = String(aid.shortLabel || '').length * 11.5 + 28
+        const bh = 26
+        const x = Math.round(pr.x * 2) / 2
+        const y = Math.round(pr.y * 2) / 2
+        const inSafe = x - bw * 0.5 >= safeLeft && x + bw * 0.5 <= safeRight && y - bh >= safeTop && y <= safeBottom
         eLabels.push({
           key: aid.id,
           kind: 'aid',
+          anchorCenter: false,
+          baseOpacity: 1,
           text: aid.shortLabel,
           isSel: isSel || inEmg,
           payload: aid,
-          ax: pr.x,
-          ay: pr.y,
-          x: Math.round(pr.x),
-          y: Math.round(pr.y),
-          bw: String(aid.shortLabel || '').length * 11.5 + 28,
-          bh: 26,
-          canNudge: true,
-          zIndex: isSel || inEmg ? 46 : 27
+          x,
+          y,
+          bw,
+          bh,
+          inSafe,
+          priority: (isSel || inEmg ? 940 : 240) - entOrder++ * 0.05,
+          zIndex: isSel || inEmg ? 46 : 27,
+          shown: false
         })
       })
     }
@@ -3535,56 +3726,64 @@ function updateProjectedLabels() {
       cockpitEntitiesRef.ecoRisks.forEach((pt) => {
         if (selComm !== '全街道' && pt.community !== selComm) return
         const isSel = props.selectedEntityId === pt.id
-        const pr = projectXZ(pt.x, 18, pt.z, w, h)
-        if (!pr.inFront || pr.x < safeLeft || pr.x > safeRight || pr.y < safeTop || pr.y > safeBottom) return
+        // 紧贴防汛/防火立体锥尖端（高 18 / 13 + 0.5）
+        const pr = projectXZ(pt.x, isSel ? 18.8 : 13.8, pt.z, w, h)
+        if (!pr.inFront || pr.x < -140 || pr.x > w + 140 || pr.y < -80 || pr.y > h + 80) return
+        const bw = String(pt.shortLabel || '').length * 11.5 + 28
+        const bh = 26
+        const x = Math.round(pr.x * 2) / 2
+        const y = Math.round(pr.y * 2) / 2
+        const inSafe = x - bw * 0.5 >= safeLeft && x + bw * 0.5 <= safeRight && y - bh >= safeTop && y <= safeBottom
         eLabels.push({
           key: pt.id,
           kind: pt.kind === 'flood' ? 'flood' : 'fire',
+          anchorCenter: false,
+          baseOpacity: 1,
           text: pt.shortLabel,
           isSel,
           payload: pt,
-          ax: pr.x,
-          ay: pr.y,
-          x: Math.round(pr.x),
-          y: Math.round(pr.y),
-          bw: String(pt.shortLabel || '').length * 11.5 + 28,
-          bh: 26,
-          canNudge: true,
-          zIndex: isSel ? 47 : 30
+          x,
+          y,
+          bw,
+          bh,
+          inSafe,
+          priority: (isSel ? 950 : 280) - entOrder++ * 0.05,
+          zIndex: isSel ? 47 : 30,
+          shown: false
         })
       })
     }
 
-    const entCandidates = [[0, 0], [0, -34], [0, 34], [82, -20], [-82, -20], [82, 20], [-82, 20], [0, -64], [0, 64]]
-    const kept = []
     const staffObstacles = placed.concat(hudBoxes)
     eLabels
-      .sort((a, b) => b.zIndex - a.zIndex)
+      .sort((a, b) => b.priority - a.priority)
       .forEach((item) => {
-        const tries = item.canNudge ? entCandidates : [[0, 0]]
-        let accepted = false
-        for (const [dx, dy] of tries) {
-          const tx = item.ax + dx
-          const ty = item.ay + dy
-          if (tx - item.bw * 0.5 < safeLeft || tx + item.bw * 0.5 > safeRight || ty - item.bh < safeTop || ty > safeBottom) {
-            continue
-          }
-          const cy = ty - item.bh * 0.5
-          if (!item.isSel && hitsBox(tx, cy, item.bw, item.bh, hudBoxes)) continue
-          if (!hitsBox(tx, cy, item.bw, item.bh, placed) || item.isSel) {
-            item.x = Math.round(tx)
-            item.y = Math.round(ty)
-            const box = { x: item.x, y: item.y - item.bh * 0.5, bw: item.bw, bh: item.bh }
-            placed.push(box)
-            if (!item.kind.startsWith('staff') && (item.opacity ?? 1) > 0.25) staffObstacles.push(box)
-            kept.push(item)
-            accepted = true
-            break
-          }
+        if (!item.inSafe) {
+          item.shown = false
+          entityLabelShownMap.set(item.key, false)
+          item.opacity = 0
+          return
         }
-        void accepted
+        const cy = item.anchorCenter ? item.y : item.y - item.bh * 0.5
+        if (item.isSel) {
+          item.shown = true
+        } else {
+          const wasShown = entityLabelShownMap.get(item.key) !== false
+          const padX = wasShown ? 2 : 10
+          const padY = wasShown ? 2 : 8
+          item.shown =
+            !hitsBox(item.x, cy, item.bw, item.bh, hudBoxes, padX, padY) &&
+            !hitsBox(item.x, cy, item.bw, item.bh, placed, padX, padY)
+        }
+        entityLabelShownMap.set(item.key, item.shown)
+        item.opacity = item.shown ? item.baseOpacity : 0
+        if (item.shown) {
+          const box = { x: item.x, y: cy, bw: item.bw, bh: item.bh }
+          placed.push(box)
+          if (!item.kind.startsWith('staff') && item.opacity > 0.25) staffObstacles.push(box)
+        }
       })
-    projectedEntityLabels.value = kept
+    projectedEntityLabels.value = eLabels
     staffLabelObstacles = staffObstacles.map(({ x, y, bw, bh }) => ({
       left: x - bw / 2, right: x + bw / 2, top: y - bh / 2, bottom: y + bh / 2
     }))
@@ -3933,7 +4132,8 @@ function animate(now) {
   lastTime = now
 
   let camDriven = false
-  if (props.mode === 'cockpit' && props.followStaffId && staffLiveEngine && controls && !introCamAnim) {
+  const hasWasdInput = wasdKeys.w || wasdKeys.a || wasdKeys.s || wasdKeys.d
+  if (props.mode === 'cockpit' && props.followStaffId && !hasWasdInput && staffLiveEngine && controls && !introCamAnim) {
     const fSt = staffLiveEngine.getRawById(props.followStaffId)
     if (fSt) {
       camDriven = true
@@ -4031,6 +4231,50 @@ function animate(now) {
     controls.target.lerp(camTargetLook, lerpF)
     if (camera.position.distanceTo(camTargetPos) < 0.6 && controls.target.distanceTo(camTargetLook) < 0.6) {
       isCamAnimating = false
+    }
+  }
+
+  if (controls && camera && (hasWasdInput || _wasdVel.lengthSq() > 0.04)) {
+    if (hasWasdInput && !props.paused && controls.enablePan) {
+      camera.getWorldDirection(_wasdFwd)
+      _wasdFwd.y = 0
+      if (_wasdFwd.lengthSq() < 1e-6) _wasdFwd.set(0, 0, -1)
+      else _wasdFwd.normalize()
+      _wasdRight.crossVectors(_wasdFwd, WASD_WORLD_UP).normalize()
+
+      const inFwd = (wasdKeys.w ? 1 : 0) - (wasdKeys.s ? 1 : 0)
+      const inRight = (wasdKeys.d ? 1 : 0) - (wasdKeys.a ? 1 : 0)
+      _wasdTargetVel.set(0, 0, 0)
+      if (inFwd !== 0) _wasdTargetVel.addScaledVector(_wasdFwd, inFwd)
+      if (inRight !== 0) _wasdTargetVel.addScaledVector(_wasdRight, inRight)
+      if (_wasdTargetVel.lengthSq() > 1e-6) {
+        const dist = camera.position.distanceTo(controls.target)
+        const speed = Math.max(22, dist * 0.62) * (wasdKeys.shift ? 1.85 : 1)
+        _wasdTargetVel.normalize().multiplyScalar(speed)
+      }
+    } else {
+      _wasdTargetVel.set(0, 0, 0)
+    }
+    const damp = 1 - Math.exp(-(hasWasdInput ? 10 : 12) * dt)
+    _wasdVel.lerp(_wasdTargetVel, damp)
+    if (!hasWasdInput && _wasdVel.lengthSq() <= 0.04) {
+      _wasdVel.set(0, 0, 0)
+    } else {
+      _wasdStep.copy(_wasdVel).multiplyScalar(dt)
+      const prevTx = controls.target.x
+      const prevTz = controls.target.z
+      const nextTx = THREE.MathUtils.clamp(prevTx + _wasdStep.x, -460, 460)
+      const nextTz = THREE.MathUtils.clamp(prevTz + _wasdStep.z, -460, 460)
+      const actualDx = nextTx - prevTx
+      const actualDz = nextTz - prevTz
+      if (Math.abs(actualDx) > 1e-5 || Math.abs(actualDz) > 1e-5) {
+        controls.target.x = nextTx
+        controls.target.z = nextTz
+        camera.position.x += actualDx
+        camera.position.z += actualDz
+        camDriven = true
+        staticRenderNeeded = true
+      }
     }
   }
 
@@ -4211,6 +4455,7 @@ function handleVisibilityChange() {
     props.paused ||
     (narrowScreen?.matches && props.narrowPanelOpen)
   if (isRenderPaused) {
+    clearWasdKeys()
     stopLoop()
   } else {
     staticRenderNeeded = true
@@ -4695,6 +4940,9 @@ onMounted(() => {
     resizeObserver.observe(canvasHost.value)
   }
   document.addEventListener('visibilitychange', handleVisibilityChange)
+  window.addEventListener('keydown', onWasdKeyDown)
+  window.addEventListener('keyup', onWasdKeyUp)
+  window.addEventListener('blur', clearWasdKeys)
 
   if (rootEl.value) {
     const supportsCV = 'contentVisibility' in document.documentElement.style
@@ -4738,9 +4986,13 @@ watch(
   }
 )
 
+const patrolRealtimeSig = computed(() =>
+  `${store.patrolThreshold}|${(store.patrolRecords || []).map((p) => `${p.id}:${p.stayMinutes}:${p.superviseStatus}`).join(',')}`
+)
+
 watch(
-  () => [props.slice, eventsVisualSig.value, props.cockpitViewMode, props.selectedEventId],
-  ([newSlice, newEvSig, newViewMode, newSelEv], [oldSlice, oldEvSig, oldViewMode, oldSelEv] = []) => {
+  () => [props.slice, eventsVisualSig.value, patrolRealtimeSig.value, props.cockpitViewMode, props.selectedEventId],
+  ([newSlice, newEvSig, , newViewMode, newSelEv], [oldSlice, oldEvSig, , oldViewMode, oldSelEv] = []) => {
     const needDyn = props.mode !== 'cockpit' || newEvSig !== oldEvSig || newViewMode !== oldViewMode || newSelEv !== oldSelEv
     scheduleSync({
       zones: true,
@@ -4829,20 +5081,12 @@ watch(
   }
 )
 
-// 驾驶舱切五章：全街道报告态执行电影级弧线推轨运镜，同步切换专题语义着色与重点标识
+// 驾驶舱切五章：仅同步专题语义着色、重点标识与标签，保持当前地图视角不动
 watch(
   () => props.chapterIndex,
-  (idx) => {
+  () => {
     if (loading.value || props.mode !== 'cockpit') return
     scheduleSync({ semantic: true, entities: true, labels: true })
-    if (
-      props.cockpitViewMode === 'report' &&
-      props.selectedCommunity === '全街道' &&
-      props.selectedBuildingIndex < 0 &&
-      !props.selectedEventId
-    ) {
-      flyToChapter(idx)
-    }
   }
 )
 
@@ -4937,6 +5181,10 @@ onBeforeUnmount(() => {
   cancelSecondaryPreload = null
   narrowScreen?.removeEventListener('change', handleVisibilityChange)
   document.removeEventListener('visibilitychange', handleVisibilityChange)
+  window.removeEventListener('keydown', onWasdKeyDown)
+  window.removeEventListener('keyup', onWasdKeyUp)
+  window.removeEventListener('blur', clearWasdKeys)
+  clearWasdKeys()
   rootEl.value?.removeEventListener('contentvisibilityautostatechange', handleContentVisibility)
   intersectionObserver?.disconnect()
   resizeObserver?.disconnect()
@@ -5031,14 +5279,14 @@ onBeforeUnmount(() => {
 
       <button
         v-for="lb in projectedLabels"
-        v-show="lb.visible"
+        v-show="lb.inFrustum"
         :key="lb.name"
         type="button"
         class="city3d-comm-tag"
-        :class="['h-' + lb.health, 'lv-' + lb.level, { active: lb.isSel, hover: lb.isHov, alert: lb.hasAlert, quiet: lb.quiet }]"
+        :class="['h-' + lb.health, 'lv-' + lb.level, { active: lb.isSel, hover: lb.isHov, alert: lb.hasAlert, quiet: lb.quiet, occluded: !lb.shown }]"
         :aria-label="lb.count ? lb.name + '，' + (staffStatusFocus === 'all' ? '网格员' : staffStatusFocus) + lb.count + '人，查看名录' : lb.name + '，' + lb.chip"
         :style="{
-          transform: `translate3d(${lb.x}px, ${lb.y}px, 0) translate(-50%, -100%)`,
+          transform: `translate3d(${lb.x}px, ${lb.y}px, 0) translate(-50%, -50%)`,
           zIndex: lb.zIndex
         }"
         @mouseenter="onLabelHover(lb.name)"
@@ -5057,10 +5305,11 @@ onBeforeUnmount(() => {
         :key="et.key"
         type="button"
         class="city3d-ent-tag"
-        :class="['k-' + et.kind, { active: et.isSel }]"
+        :class="['k-' + et.kind, { active: et.isSel, occluded: !et.shown }]"
         :style="{
-          transform: `translate3d(${et.x}px, ${et.y}px, 0) translate(-50%, -100%)`,
-          zIndex: et.zIndex, opacity: et.opacity
+          transform: `translate3d(${et.x}px, ${et.y}px, 0) translate(-50%, ${et.anchorCenter ? '-50%' : '-100%'})`,
+          zIndex: et.zIndex,
+          opacity: et.opacity
         }"
         @click="handleEntityLabelClick(et)"
       >
@@ -5466,8 +5715,12 @@ onBeforeUnmount(() => {
   cursor: pointer;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36);
   backdrop-filter: blur(8px);
-  transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
-  will-change: transform;
+  transition: opacity 0.18s ease, background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+  will-change: transform, opacity;
+}
+.city3d-comm-tag.occluded {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .city3d-root:not(.dark) .city3d-comm-tag {
@@ -5512,10 +5765,16 @@ onBeforeUnmount(() => {
   scale: 1.12;
 }
 .city3d-comm-tag {
-  transform-origin: 50% 100%;
+  transform-origin: 50% 50%;
 }
 .city3d-comm-tag.lv-lead .tag-dot { background: #2a8a5e; }
 .city3d-comm-tag.lv-ok .tag-dot { background: #3d7ea6; }
+.city3d-comm-tag.lv-rt-calm .tag-dot { background: #0d9488; box-shadow: none; }
+.city3d-comm-tag.lv-rt-active .tag-dot { background: #6366f1; box-shadow: none; }
+.city3d-comm-tag.lv-rt-near .tag-dot { background: #9333ea; box-shadow: none; }
+.city3d-comm-tag.lv-rt-overdue .tag-dot { background: #be185d; box-shadow: 0 0 6px rgba(190, 24, 93, 0.85); }
+.city3d-comm-tag.lv-rt-overdue.alert .tag-chip { color: #f9a8d4; }
+.city3d-root:not(.dark) .city3d-comm-tag.lv-rt-overdue.alert .tag-chip { color: #be185d; }
 .city3d-root .city3d-comm-tag.quiet {
   padding: 1px 5px;
   background: rgba(252, 249, 243, 0.83);
@@ -5540,7 +5799,7 @@ onBeforeUnmount(() => {
 }
 .city3d-root.dark .tag-staff-count { color: #b1c1b6; }
 .city3d-comm-tag.active .tag-staff-count { color: inherit; }
-.city3d-labels.has-hover .city3d-comm-tag:not(.hover):not(.active) {
+.city3d-labels.has-hover .city3d-comm-tag:not(.hover):not(.active):not(.occluded) {
   opacity: 0.42;
 }
 .city3d-comm-tag {
@@ -6032,7 +6291,11 @@ onBeforeUnmount(() => {
   cursor: pointer;
   backdrop-filter: blur(8px);
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
-  will-change: transform;
+  transition: opacity 0.18s ease, background-color 0.16s ease, border-color 0.16s ease;
+  will-change: transform, opacity;
+}
+.city3d-ent-tag.occluded {
+  pointer-events: none;
 }
 .city3d-root:not(.dark) .city3d-ent-tag {
   background: rgba(255, 253, 249, 0.94);

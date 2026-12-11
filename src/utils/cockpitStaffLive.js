@@ -234,14 +234,16 @@ function createCommunityBuilder(ctx, comm, commIdx) {
       (e) => e.stage !== '已办结' && (e.owner?.includes(name) || e.reporter === name)
     ).length
 
+    const threshold = Math.max(5, Number(store?.patrolThreshold) || 30)
     let status = '在岗巡查'
     let stayMinutes = 10 + (h % 16)
-    if (isPrimary && patrol && patrol.stayMinutes > 30) {
+    if (isPrimary && patrol && patrol.stayMinutes > threshold && patrol.superviseStatus !== '豁免正常') {
       status = '滞留提醒'
       stayMinutes = patrol.stayMinutes
     } else if (!isPrimary && slot === 1 && ctx.extraAnomalyComms.has(comm.name)) {
-      status = '滞留提醒'
-      stayMinutes = 34 + (h % 14)
+      const candidateStay = 34 + (h % 14)
+      stayMinutes = candidateStay
+      if (candidateStay > threshold) status = '滞留提醒'
     } else if (openAssigned > 0 || h % 7 === 0) {
       status = '在办处置'
     }

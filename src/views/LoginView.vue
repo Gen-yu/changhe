@@ -17,7 +17,7 @@ import BrandLogo from '../components/BrandLogo.vue'
 import CockpitClock from '../components/CockpitClock.vue'
 import {
   store,
-  ROLES,
+  getAllRoles,
   PRESETS,
   COMMUNITIES,
   getCurrentRole,
@@ -96,13 +96,14 @@ const shortDept = (dept) =>
     .replace(/^长河街道/, '')
     .replace(/^德馨社区/, '德馨')
 
-const selectedRoleObj = computed(() => ROLES.find((r) => r.id === selectedRoleId.value) || ROLES[0])
+const roleOptions = computed(() => getAllRoles())
+const selectedRoleObj = computed(() => roleOptions.value.find((r) => r.id === selectedRoleId.value) || roleOptions.value[0])
 const scopedCommunityName = computed(() => {
   const sc = selectedRoleObj.value?.scope || '全街道'
   return sc !== '全街道' ? sc : ''
 })
 
-// 14 社区按姓名索引真实底数
+// 18 社区按姓名索引真实底数
 const communityMap = computed(() => {
   const m = new Map()
   COMMUNITIES.forEach((c) => m.set(c.name, c))
@@ -119,7 +120,7 @@ const mapCaption = computed(() => {
       return `${c.name} · ${c.grids} 个责任网格 · ${c.pop.toLocaleString('zh-CN')} 常住人口`
     }
   }
-  return '长河街道 14 社区 · 真实地理测绘疆域'
+  return `长河街道 ${COMMUNITIES.length} 社区（17 居民 + 畅和产业）· 真实地理测绘疆域`
 })
 
 // 严格与驾驶舱口径一致的实时底数标尺
@@ -260,7 +261,7 @@ function doLogin() {
   authError.value = ''
   submitting.value = true
 
-  const nextRole = ROLES.find((r) => r.id === selectedRoleId.value) || getCurrentRole()
+  const nextRole = roleOptions.value.find((r) => r.id === selectedRoleId.value) || getCurrentRole()
   const targetPath = resolveTargetPath(nextRole)
   const isCockpitTarget = targetPath.split('?')[0] === '/cockpit'
   const reducedMotion =
@@ -435,7 +436,7 @@ function forgotPwd() {
             width="460"
             height="312"
             role="img"
-            aria-label="长河街道十四社区实境测绘疆域图"
+            aria-label="长河街道 18 社区实境测绘疆域图"
           >
             <defs>
               <linearGradient id="lgGeoTraceGrad" x1="0%" y1="100%" x2="100%" y2="0%">
@@ -615,7 +616,7 @@ function forgotPwd() {
             <legend class="roles-legend">工作岗位</legend>
             <div class="role-grid">
               <label
-                v-for="r in ROLES"
+                v-for="r in roleOptions"
                 :key="r.id"
                 class="role-cell"
                 :class="{ current: selectedRoleId === r.id, disabled: submitting }"
@@ -1399,11 +1400,12 @@ function forgotPwd() {
 
 .role-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   border: 1px solid var(--line-strong);
   border-radius: var(--r-control, 6px);
   background: var(--sunken);
-  overflow: hidden;
+  overflow-y: auto;
+  max-height: 158px;
 }
 
 .visually-hidden {

@@ -17,7 +17,8 @@ import CockpitClock from '../components/CockpitClock.vue'
 import EvidencePhoto from '../components/EvidencePhoto.vue'
 import BuildingProfilePanel from '../components/BuildingProfilePanel.vue'
 import {
-  store, PRESETS, COMMUNITIES, EVENT_CATEGORIES, getCurrentRole, getEffectiveCommunity, getVisibleCommunities,
+  store, PRESETS, COMMUNITIES, CANONICAL_KEY_BUILDINGS, EVENT_CATEGORIES, OVERVIEW_STATUS_META,
+  getCurrentRole, getEffectiveCommunity, getVisibleCommunities, getCommunityRealtimeStatus,
   applyPreset, runThemeViewTransition, showToast, addAuditLog, nowStr, consumeCockpitLoginHandoff
 } from '../store/appStore'
 import { buildScenePhoto } from '../utils/sampleImages'
@@ -64,10 +65,13 @@ const NARROW_PANEL_TABS = [
 
 const router = useRouter()
 
-// 一屏双态（汇报叙事态 / 日常调度态）+ 14 社区治理体感带 + 全量真实汇总看板
+// 一屏双态（五大专题态 / 日常调度态）+ 全通栏 17+1 社区（18社区）治理体感带
 const viewMode = ref('report') // report | dispatch
 const activeChapter = ref(0)
-const activeSlice = ref('safety')
+const chapterSwapSeq = ref(0)
+const chapterSwapping = ref(false)
+let chapterSwapTimer = null
+const activeSlice = ref('overview')
 const narrowPanel = ref('map')
 const mobileCommOpen = ref(false)
 const previewPose = ref('hero')
@@ -414,20 +418,20 @@ const scope = computed(() => getEffectiveCommunity())
 const visibleComms = computed(() => getVisibleCommunities())
 const isDark = computed(() => store.cockpitTheme === 'dark' || store.preset === 'command-dark')
 
-// 章节结论由 stats 实时生成（见 chapterConclusion），随社区锁定与数据变化同步
+// 五大核心模块：全域总览 + 四大核心部门板块（每个模块左右信息栏独立定制）
 const CHAPTERS = [
-  { id: 'home', short: '全域家底党建', label: '全域家底与党建引领', slice: 'party', focus: [37.4465, 116.3515] },
-  { id: 'health', short: '十四社区体检', label: '十四社区治理体检', slice: 'safety', focus: [37.436, 116.356] },
-  { id: 'economy', short: '安全经济脉动', label: '安全生产与经济脉动', slice: 'economy', focus: [37.4465, 116.3515] },
-  { id: 'eco', short: '生态防汛防火', label: '城乡生态与防汛防火', slice: 'eco', focus: [37.420, 116.365] },
-  { id: 'peace', short: '民情闭环守护', label: '民情闭环与平安守护', slice: 'aid', focus: [37.4632, 116.3532] }
+  { id: 'overview', short: '全域总览', label: '全域总览 · 综合态势', slice: 'overview', focus: [37.4425, 116.3490] },
+  { id: 'party', short: '党的建设', label: '党的建设 · 组织引领', slice: 'party', focus: [37.4465, 116.3515] },
+  { id: 'economy', short: '经济发展', label: '经济发展 · 楼宇产业', slice: 'economy', focus: [37.4494, 116.3630] },
+  { id: 'governance', short: '社会治理', label: '社会治理 · 热线闭环', slice: 'governance', focus: [37.4408, 116.3472] },
+  { id: 'safety', short: '安全生产', label: '安全生产 · 隐患销号', slice: 'safety', focus: [37.4540, 116.3530] }
 ]
 
 const PENDING_STAGES = ['待受理', '待补充', '待派单']
 const isOverdue = (ev) => ev.stage !== '已办结' && Number(ev.elapsedHours) > Number(ev.deadlineHours)
 const fmtHours = (v) => (Number.isFinite(Number(v)) ? Number(v).toFixed(1) : '0.0')
 
-// 社区治理分级（与三维沙盘图例同一口径）：标杆 / 平稳 / 关注 / 督办
+// 安全生产分级口径：标杆 / 平稳 / 关注 / 督办
 const LEVEL_LABEL = { lead: '标杆', ok: '平稳', warn: '关注', bad: '督办' }
 const openHzOf = (c) => c.safety.hazards - c.safety.fixed
 function commLevel(c) {
@@ -436,7 +440,23 @@ function commLevel(c) {
   if (c.safety.coverage >= 98 && openHzOf(c) === 0) return 'lead'
   return 'ok'
 }
-const commChipText = (c) => (openHzOf(c) ? `待销 ${openHzOf(c)}` : LEVEL_LABEL[commLevel(c)])
+// 全域总览实时运行态势（由真实在办事件、12345临期、待销隐患与巡查滞留实时计算）
+const commRealtime = (c) =>
+  getCommunityRealtimeStatus(c, store.events, store.patrolRecords, store.patrolThreshold)
+const commDotClass = (c) => {
+  if (activeSlice.value === 'overview') {
+    const rt = commRealtime(c)
+    return c.isIndustrial && rt.level === 0 ? 'd-ind' : `d-rt-${rt.key}`
+  }
+  return c.isIndustrial ? 'd-ind' : `d-${commLevel(c)}`
+}
+const commChipText = (c) => {
+  if (activeSlice.value === 'overview') return commRealtime(c).chip
+  if (activeSlice.value === 'economy') return `${c.biz.revenue}亿`
+  if (activeSlice.value === 'party') return `${c.party}党员`
+  if (activeSlice.value === 'governance') return `${c.gov?.hotlineOnTime ?? c.gov?.passRate}%`
+  return openHzOf(c) ? `待销 ${openHzOf(c)}` : LEVEL_LABEL[commLevel(c)]
+}
 function stageTagClass(ev) {
   if (!ev) return 'st-wait'
   if (ev.stage === '已办结') return 'st-ok'
@@ -515,15 +535,26 @@ const stats = computed(() => {
     ? (list.reduce((a, c) => a + c.housing.propertyRate, 0) / list.length).toFixed(1)
     : '—'
 
-  // 经济与安全底数
+  // 经济、社会治理与安全底数
+  const committees = list.reduce((a, c) => a + (c.committees || 0), 0)
   const largeEnt = list.reduce((a, c) => a + c.biz.large, 0)
   const smallEnt = list.reduce((a, c) => a + c.biz.small, 0)
   const selfBiz = list.reduce((a, c) => a + c.biz.self, 0)
   const ent = largeEnt + smallEnt + selfBiz
   const coBuild = list.reduce((a, c) => a + c.biz.coBuild, 0)
   const revenue = list.reduce((a, c) => a + c.biz.revenue, 0)
+  const tax = list.reduce((a, c) => a + (c.biz.tax || 0), 0)
+  const bizBuildings = list.reduce((a, c) => a + (c.biz.buildings || 0), 0)
+  const avgGrowth = list.length
+    ? (list.reduce((a, c) => a + (c.biz.growth || 7.5), 0) / list.length).toFixed(1)
+    : '0.0'
+  const avgOccupancy = list.length
+    ? (list.reduce((a, c) => a + (c.biz.occupancy || 86.0), 0) / list.length).toFixed(1)
+    : '—'
   const employees = list.reduce((a, c) => a + c.biz.employees, 0)
+  const keyObj = list.reduce((a, c) => a + (c.safety.keyObj || 0), 0)
   const regEnt = list.reduce((a, c) => a + c.safety.regEnt, 0)
+  const nineSmall = list.reduce((a, c) => a + (c.safety.nineSmall || 0), 0)
   const hazards = list.reduce((a, c) => a + c.safety.hazards, 0)
   const fixed = list.reduce((a, c) => a + c.safety.fixed, 0)
   const avgCoverage = list.length
@@ -532,6 +563,12 @@ const stats = computed(() => {
   const avgGovPass = list.length
     ? (list.reduce((a, c) => a + c.gov.passRate, 0) / list.length).toFixed(1)
     : '—'
+  const hotline12345 = list.reduce((a, c) => a + (c.gov.hotline12345 || 0), 0)
+  const hotlineOnTime = list.length
+    ? (list.reduce((a, c) => a + (c.gov.hotlineOnTime || c.gov.passRate || 95), 0) / list.length).toFixed(1)
+    : '—'
+  const selfClosed = list.reduce((a, c) => a + (c.gov.selfClosed || 0), 0)
+  const industrialComm = COMMUNITIES.find((c) => c.isIndustrial) || null
 
   // 生态防汛防火
   const floodPts = list.reduce((a, c) => a + c.env.floodPts, 0)
@@ -648,19 +685,27 @@ const stats = computed(() => {
   }
 
   return {
-    pop, hukou, hukouPct, party, branches, grids, gridStaff, publicPost,
+    pop, hukou, hukouPct, party, branches, committees, grids, gridStaff, publicPost,
     youthPct, elderPct, teenPct, special,
     homes, buildings, selfPct, rentPct, vacantPct, avgPropertyRate,
     largeEnt, smallEnt, selfBiz, ent, coBuild, revenue: revenue.toFixed(1),
+    tax: tax.toFixed(2), bizBuildings, avgGrowth, avgOccupancy,
     employeesWan: (employees / 10000).toFixed(2),
-    regEnt, hazards, fixed, openHazards: hazards - fixed,
+    keyObj, regEnt, nineSmall, hazards, fixed, openHazards: hazards - fixed,
     fixRate: hazards ? ((fixed / hazards) * 100).toFixed(1) : '100.0',
-    avgCoverage, avgGovPass,
+    avgCoverage, avgGovPass, hotline12345, hotlineOnTime, selfClosed, industrialComm,
+    residentCount: COMMUNITIES.filter((c) => !c.isIndustrial).length,
     healthCounts: {
       lead: list.filter((c) => commLevel(c) === 'lead').length,
       ok: list.filter((c) => commLevel(c) === 'ok').length,
       warn: list.filter((c) => c.health === 'warn').length,
       bad: list.filter((c) => c.health === 'bad').length
+    },
+    realtimeCounts: {
+      calm: list.filter((c) => commRealtime(c).key === 'calm').length,
+      active: list.filter((c) => commRealtime(c).key === 'active').length,
+      near: list.filter((c) => commRealtime(c).key === 'near').length,
+      overdue: list.filter((c) => commRealtime(c).key === 'overdue').length
     },
     floodPts, firePts, riversKm: riversKm.toFixed(1), bareSoilWan: (bareSoil / 10000).toFixed(2),
     aidDetail, aidItems, armed,
@@ -766,28 +811,136 @@ const rateGaugeDash = computed(() => {
   return pct * GAUGE_ARC * chartSweepFactor.value
 })
 
-// ── 当前章专题排行：全街道口径排序，锁定社区时高亮并保证其可见 ──
+// ── 五大模块专属左右栏结构化数据（与经济发展专题共用 CANONICAL_KEY_BUILDINGS 同源口径） ──
+const CHANGHE_KEY_BUILDINGS = CANONICAL_KEY_BUILDINGS
+  .filter((b) => b.community === '畅和产业社区')
+  .map((b) => ({
+    name: b.name,
+    sub: b.sub,
+    firms: b.enterprises,
+    occ: b.occupancy,
+    rev: `${b.revenue}亿`
+  }))
+
+const SAFETY_WATCH_SITES = [
+  { name: '八里庄农贸市场', community: '八里庄社区', tag: '商贸消防', status: '整改督办', tone: 'bad', note: '早市占道与临时用电专项整治中' },
+  { name: '鑫源国际写字楼群', community: '畅和产业社区', tag: '高层楼宇', status: '排查达标', tone: 'ok', note: '消防通道连廊清运自办闭环完成' },
+  { name: '堤口东路沿街餐饮带', community: '堤口社区', tag: '九小燃气', status: '待复核', tone: 'warn', note: '燃气波纹管与报警器加装抽检' },
+  { name: '郭家庵农贸市场', community: '郭家庵社区', tag: '属地商贸', status: '运行平稳', tone: 'ok', note: '消防通道畅通 · 每日早晚双巡' },
+  { name: '星凯国际非机动车棚', community: '星凯社区', tag: '用电充电', status: '运行平稳', tone: 'ok', note: '集中充电桩温感烟感全量在线' }
+]
+
+const moduleData = computed(() => {
+  const s = stats.value
+  const list = visibleComms.value
+  const f = chartSweepFactor.value
+
+  // 1. 党的建设专属数据
+  const pDirectPct = 56
+  const pBizPct = 28
+  const pRetirePct = 16
+  const partyArcs = {
+    a: (pDirectPct / 100) * RING_C * f,
+    b: (pBizPct / 100) * RING_C * f,
+    c: (pRetirePct / 100) * RING_C * f
+  }
+  const partyHonors = list.flatMap((c) => (c.honors || []).map((h) => ({ community: shortName(c.name), commFull: c.name, title: h }))).slice(0, 4)
+  const partyRecent = [
+    { tag: '党群共建', comm: '畅和产业', commFull: '畅和产业社区', title: '新经济楼宇党建“午间赋能微党课”覆盖企业职工 320 人', time: '11-19' },
+    { tag: '红领物业', comm: '德馨', commFull: '德馨社区', title: '党总支牵头业委会联席会解决地下车库照明与排涝问题', time: '11-18' },
+    { tag: '党管武装', comm: '泰和', commFull: '泰和社区', title: '街道人武部组织基干民兵应急拉动点验与国防法规宣讲', time: '11-17' }
+  ]
+
+  // 2. 经济发展专属数据
+  const totalEnt = Math.max(1, s.ent)
+  const eLargePct = Math.max(4, Math.round((s.largeEnt / totalEnt) * 100))
+  const eSmallPct = Math.round((s.smallEnt / totalEnt) * 100)
+  const eSelfPct = Math.max(0, 100 - eLargePct - eSmallPct)
+  const econArcs = {
+    a: (eLargePct / 100) * RING_C * f,
+    b: (eSmallPct / 100) * RING_C * f,
+    c: (eSelfPct / 100) * RING_C * f
+  }
+  const occVal = Number(s.avgOccupancy) || 87.0
+  const econGaugeDash = (Math.min(100, occVal) / 100) * GAUGE_ARC * f
+  const industries = [
+    { name: '现代服务业', pct: 38, val: (Number(s.revenue) * 0.38).toFixed(1) + '亿', color: 'var(--primary)' },
+    { name: '商贸流通业', pct: 27, val: (Number(s.revenue) * 0.27).toFixed(1) + '亿', color: 'var(--chart-4)' },
+    { name: '科技与信息', pct: 21, val: (Number(s.revenue) * 0.21).toFixed(1) + '亿', color: 'var(--chart-2)' },
+    { name: '建工与制造', pct: 14, val: (Number(s.revenue) * 0.14).toFixed(1) + '亿', color: 'var(--chart-5)' }
+  ]
+
+  // 3. 社会治理专属数据
+  const govTotal = Math.max(1, s.selfClosed + s.hotline12345 + s.openEvents.length)
+  const gSelfPct = Math.round((s.selfClosed / govTotal) * 100)
+  const gHotPct = Math.round((s.hotline12345 / govTotal) * 100)
+  const gOpenPct = Math.max(1, 100 - gSelfPct - gHotPct)
+  const govArcs = {
+    a: (gSelfPct / 100) * RING_C * f,
+    b: (gHotPct / 100) * RING_C * f,
+    c: (gOpenPct / 100) * RING_C * f
+  }
+
+  // 4. 安全生产专属数据
+  const hzTotal = Math.max(1, s.hazards)
+  const sFixedPct = Math.round((s.fixed / hzTotal) * 100)
+  const sOpenPct = Math.max(0, 100 - sFixedPct)
+  const sBadPct = Math.min(sOpenPct, Math.round((s.healthCounts.bad / Math.max(1, s.commCount)) * 100))
+  const sWarnPct = Math.max(0, sOpenPct - sBadPct)
+  const safetyArcs = {
+    a: (sFixedPct / 100) * RING_C * f,
+    b: (sWarnPct / 100) * RING_C * f,
+    c: (sBadPct / 100) * RING_C * f
+  }
+  const covVal = Number(s.avgCoverage) || 96.5
+  const safetyGaugeDash = (Math.min(100, covVal) / 100) * GAUGE_ARC * f
+  const partyGaugeDash = 0.986 * GAUGE_ARC * f
+  const hazardTypes = [
+    { name: '消防疏散通道', count: Math.round(s.hazards * 0.31), pct: 31, color: 'var(--ck-danger)' },
+    { name: '九小燃气报警', count: Math.round(s.hazards * 0.27), pct: 27, color: 'var(--ck-warn)' },
+    { name: '飞线与充电棚', count: Math.round(s.hazards * 0.20), pct: 20, color: 'var(--chart-4)' },
+    { name: '商贸农贸市场', count: Math.round(s.hazards * 0.13), pct: 13, color: 'var(--chart-2)' },
+    { name: '工地扬尘防护', count: Math.max(1, s.hazards - Math.round(s.hazards * 0.91)), pct: 9, color: 'var(--chart-5)' }
+  ]
+  const rawWatch = SAFETY_WATCH_SITES.filter((w) => scope.value === '全街道' || w.community === scope.value)
+  const lockedCommObj = scope.value !== '全街道' ? list[0] : null
+  const watchSites = rawWatch.length >= 3
+    ? rawWatch
+    : lockedCommObj
+      ? [
+          ...rawWatch,
+          { name: `${shortName(lockedCommObj.name)}九小场所餐饮连片区`, community: lockedCommObj.name, tag: '燃气报警', status: lockedCommObj.safety.hazards > lockedCommObj.safety.fixed ? '限期复检' : '巡查达标', tone: lockedCommObj.safety.hazards > lockedCommObj.safety.fixed ? 'warn' : 'ok', note: `纳管九小场所 ${lockedCommObj.safety.nineSmall} 家 · 排查覆盖 ${lockedCommObj.safety.coverage}%` },
+          { name: `${shortName(lockedCommObj.name)}高层住宅与充电棚区`, community: lockedCommObj.name, tag: '消防通道', status: '运行平稳', tone: 'ok', note: `实有楼栋 ${lockedCommObj.housing.buildings} 栋 · 烟感温感与通道巡检正常` },
+          { name: `${shortName(lockedCommObj.name)}重点监管企业及商贸点`, community: lockedCommObj.name, tag: '重点监管', status: lockedCommObj.health === 'bad' ? '街道督办' : '常态盯防', tone: lockedCommObj.health === 'bad' ? 'bad' : 'ok', note: `重点监管对象 ${lockedCommObj.safety.keyObj} 处 · 企业 ${lockedCommObj.safety.regEnt} 家` }
+        ].slice(0, 4)
+      : SAFETY_WATCH_SITES.slice(0, 4)
+  const safetyEvents = s.events.filter((e) => e.category === '安全生产').slice(0, 3)
+
+  return {
+    party: { pDirectPct, pBizPct, pRetirePct, partyArcs, partyGaugeDash, partyHonors, partyRecent },
+    economy: { eLargePct, eSmallPct, eSelfPct, econArcs, econGaugeDash, industries, buildings: CHANGHE_KEY_BUILDINGS },
+    governance: { gSelfPct, gHotPct, gOpenPct, govArcs },
+    safety: { sFixedPct, sWarnPct, sBadPct, safetyArcs, safetyGaugeDash, hazardTypes, watchSites, safetyEvents }
+  }
+})
+
+// ── 当前模块排行：全街道 17+1 社区口径排序，锁定社区时高亮并保证其可见 ──
 const RANK_DEFS = [
-  { note: '在册党员排行', val: (c) => c.party, text: (c) => `${c.party} 名`, color: () => 'var(--chart-1)' },
-  {
-    note: '待销号隐患排行',
-    val: (c) => openHzOf(c),
-    tie: (a, b) => a.gov.passRate - b.gov.passRate,
-    text: (c) => (openHzOf(c) ? `待销 ${openHzOf(c)} 处` : '已清零'),
-    color: (c) => (c.health === 'bad' ? 'var(--ck-danger)' : c.health === 'warn' ? 'var(--ck-warn)' : 'var(--ck-ok)')
-  },
+  { note: '综合治理健康榜', val: (c) => c.gov?.passRate ?? 95, text: (c) => `${c.gov?.passRate}%`, color: (c) => (c.health === 'bad' ? 'var(--ck-danger)' : c.health === 'warn' ? 'var(--ck-warn)' : 'var(--ck-ok)') },
+  { note: '在册党员排行', val: (c) => c.party, text: (c) => `${c.party} 名`, color: () => 'var(--primary)' },
   { note: '规上产值排行', val: (c) => c.biz.revenue, text: (c) => `${c.biz.revenue} 亿`, color: () => 'var(--ck-accent)' },
   {
-    note: '汛火点位排行',
-    val: (c) => c.env.floodPts + c.env.firePts,
-    text: (c) => `易涝 ${c.env.floodPts} · 防火 ${c.env.firePts}`,
-    color: () => 'var(--ck-run)'
+    note: '12345 热线 24h 按期率',
+    val: (c) => c.gov?.hotlineOnTime ?? c.gov?.passRate ?? 95,
+    text: (c) => `${c.gov?.hotlineOnTime ?? c.gov?.passRate}%`,
+    color: () => 'var(--chart-2)'
   },
   {
-    note: '重点关怀排行',
-    val: (c) => c.special.elderAlone + c.special.lowIncome + c.special.disabled + c.special.veteran,
-    text: (c) => `${c.special.elderAlone + c.special.lowIncome + c.special.disabled + c.special.veteran} 人`,
-    color: () => 'var(--chart-2)'
+    note: '待销号隐患督办排行',
+    val: (c) => openHzOf(c),
+    tie: (a, b) => a.safety.coverage - b.safety.coverage,
+    text: (c) => (openHzOf(c) ? `待销 ${openHzOf(c)} 处` : '已清零'),
+    color: (c) => (c.health === 'bad' ? 'var(--ck-danger)' : c.health === 'warn' ? 'var(--ck-warn)' : 'var(--ck-ok)')
   }
 ]
 const rankBoard = computed(() => {
@@ -1056,6 +1209,10 @@ function onStaffLiveTick(snap) {
 }
 
 function openStaffDirectory(status = 'all', switchNarrowPanel = true) {
+  if (role.value.patrolViewScope === 'none') {
+    showToast(`当前角色「${role.value.name}」未获网格员实时定位查看权限，可在权限配置台开启`)
+    return
+  }
   stopTour()
   if (mapBase.value === 'preview') mapBase.value = 'gov'
   staffLayerActive.value = true
@@ -1071,6 +1228,10 @@ function setStaffLayerActive(active, switchNarrowPanel = false) {
   const next = Boolean(active)
   if (!next) {
     staffLayerActive.value = false
+    return
+  }
+  if (role.value.patrolViewScope === 'none') {
+    showToast(`当前角色「${role.value.name}」未获网格员实时定位查看权限，可在权限配置台开启`)
     return
   }
   stopTour()
@@ -1177,23 +1338,36 @@ function stopFollowStaff() {
   followStaffId.value = ''
 }
 
+function safePush(target, fallbackLabel = '该业务工作台') {
+  const path = typeof target === 'string' ? target.split('?')[0] : target?.path
+  const allowed = role.value?.allowedRoutes || []
+  if (path && !allowed.includes(path)) {
+    showToast(`当前角色「${role.value.name}」未获「${fallbackLabel}」访问权限，当前支持大屏态势查阅`)
+    return
+  }
+  router.push(target)
+}
+
 function handleSuperviseStaff(staff) {
   if (!staff) return
+  if (!role.value.canDispatch && !role.value.canReturnEvent && !role.value.canCloseEvent) {
+    showToast(`当前角色「${role.value.name}」无网格巡查督办下发权限`)
+    return
+  }
   const updated = updateStaffStatus(staff.id, '在岗巡查', {
     task: '已接收街道督办提醒，恢复网格正常巡防'
   })
   const rec = (store.patrolRecords || []).find((p) => p.staff === staff.name && p.community === staff.community)
   if (rec) {
-    rec.superviseStatus = '已督办'
-    rec.superviseNote = '驾驶舱实时定位下发提醒督办'
-    rec.stayMinutes = 0
+    rec.superviseStatus = '已发督办'
+    rec.superviseNote = '驾驶舱实时定位下发提醒督办，请说明滞留原因并回传现场工作照。'
   }
   if (updated) {
     activeStaffTelemetry.value = updated
     if (selectedEntity.value?.id === updated.id) selectedEntity.value = updated
   }
   addAuditLog(`驾驶舱对滞留网格员「${staff.name}（${staff.community}）」发送提醒督办`, '巡防督办')
-  showToast(`已向「${staff.name}」发送滞留提醒督办，对方已恢复巡查`)
+  showToast(`已向「${staff.name}」发送滞留提醒督办，掌上端已同步推送`)
 }
 
 // 调度态待办：超时优先，其次按时限消耗比例倒序
@@ -1212,18 +1386,17 @@ const chapterConclusion = computed(() => {
   const names = (arr, n = 2) => arr.slice(0, n).map((c) => shortName(c.name)).join('、')
   switch (activeChapter.value) {
     case 0:
-      return `${who}${all ? ` ${s.commCount} 个社区` : ''}设基层支部 ${s.branches} 个、责任网格 ${s.grids} 个，在册党员 ${s.party.toLocaleString()} 名，共驻共建单位 ${s.coBuild} 家。`
-    case 1: {
-      if (!all) return `${who}待销号隐患 ${s.openHazards} 处，安全检查覆盖率 ${s.avgCoverage}%，政务抽查合格率 ${s.avgGovPass}%。`
-      const bad = visibleComms.value.filter((c) => c.health === 'bad')
-      return `${s.healthCounts.lead} 个标杆社区、${s.healthCounts.ok} 个运行平稳、${s.healthCounts.warn} 个重点关注${bad.length ? `，${names(bad, 3)}已纳入街道督办` : ''}。`
-    }
+      return `${who}${all ? ` ${s.residentCount} 个居民社区 + 畅和产业社区` : ''}常住人口 ${s.pop.toLocaleString()} 人、规上产值 ${s.revenue} 亿元，12345 按期率 ${s.hotlineOnTime}%、隐患销号率 ${s.fixRate}%。`
+    case 1:
+      return `${who}${all ? ` ${s.residentCount}+1 社区` : ''}设基层支部 ${s.branches} 个、社区两委 ${s.committees} 名，在册党员 ${s.party.toLocaleString()} 名，共驻共建 ${s.coBuild} 家。`
     case 2:
-      return `${who}规上企业 ${s.largeEnt} 家、规上产值 ${s.revenue} 亿元${all ? `，${names(s.revenueTop, 3)}居前` : ''}；隐患整改销号率 ${s.fixRate}%。`
+      return `${who}规上企业 ${s.largeEnt} 家、规上产值 ${s.revenue} 亿元（税收 ${s.tax} 亿元，同比 +${s.avgGrowth}%）；重点楼宇 ${s.bizBuildings} 栋、入驻率 ${s.avgOccupancy}%${all ? `，${names(s.revenueTop, 2)}居前` : ''}。`
     case 3:
-      return `${who}河道巡防 ${s.riversKm} 公里，易涝点 ${s.floodPts} 处、防火点 ${s.firePts} 处${all ? `，重点盯防${names(s.ecoTop)}` : ''}。`
-    default:
-      return `${who}在办事项 ${s.openEvents.length} 件、办结率 ${s.rateExact}%，${s.commCount} 处共享辅助站在库物资 ${s.aidItems} 件。`
+      return `${who}本月 12345 热线 ${s.hotline12345} 件（24h 按期率 ${s.hotlineOnTime}%）、网格自办闭环 ${s.selfClosed} 件，在办事项 ${s.openEvents.length} 件、综合办结率 ${s.rateExact}%。`
+    default: {
+      const bad = visibleComms.value.filter((c) => c.health === 'bad')
+      return `${who}重点监管 ${s.keyObj} 处、九小场所 ${s.nineSmall.toLocaleString()} 家，待销号隐患 ${s.openHazards} 处（销号率 ${s.fixRate}%、覆盖率 ${s.avgCoverage}%）${all && bad.length ? `，${names(bad, 2)}重点督办` : ''}。`
+    }
   }
 })
 
@@ -1300,7 +1473,7 @@ const kpiCards = computed(() => {
       tone: s.overdueCnt ? 'var(--ck-danger)' : 'var(--ck-ok)',
       valColor: s.overdueCnt ? 'var(--ck-danger)' : 'var(--ck-ok)',
       tip: '进入网格事件研判台',
-      action: () => router.push('/grid')
+      action: () => safePush('/grid', '网格事件办理中心')
     }
   ]
 })
@@ -1310,7 +1483,7 @@ const focusCoord = computed(() => {
     const c = COMMUNITIES.find((x) => x.name === scope.value)
     return c ? c.center : null
   }
-  return viewMode.value === 'report' ? currentChapterObj.value.focus : null
+  return null
 })
 
 function syncBodyClass() {
@@ -1326,20 +1499,95 @@ function stopTour() {
   tourRunning.value = false
 }
 
+function triggerChapterSwap() {
+  if (prefersReducedMotion) return
+  chapterSwapSeq.value += 1
+  chapterSwapping.value = true
+  if (chapterSwapTimer) clearTimeout(chapterSwapTimer)
+  chapterSwapTimer = setTimeout(() => {
+    chapterSwapping.value = false
+    chapterSwapTimer = null
+  }, 560)
+}
+
 function switchToReport() {
+  if (viewMode.value !== 'report') triggerChapterSwap()
   stopFollowStaff()
   viewMode.value = 'report'
   activeSlice.value = CHAPTERS[activeChapter.value]?.slice || 'party'
 }
 
 function switchToDispatch() {
+  if (viewMode.value !== 'dispatch') triggerChapterSwap()
   stopTour()
   stopFollowStaff()
   viewMode.value = 'dispatch'
   activeSlice.value = 'safety'
 }
 
+const allowedModuleIndices = computed(() => {
+  const raw = role.value?.allowedCockpitModules
+  if (Array.isArray(raw) && raw.length) {
+    return raw.filter((i) => i >= 0 && i < CHAPTERS.length).sort((a, b) => a - b)
+  }
+  return CHAPTERS.map((_, i) => i)
+})
+
+const visibleChapters = computed(() =>
+  allowedModuleIndices.value.map((idx) => ({ ...CHAPTERS[idx], idx }))
+)
+
+const activeChapterPos = computed(() => {
+  const pos = visibleChapters.value.findIndex((c) => c.idx === activeChapter.value)
+  return pos >= 0 ? pos : 0
+})
+
+function syncCockpitToRole(targetRole) {
+  if (!targetRole) return
+  const allowed = allowedModuleIndices.value
+  const preferred = Number(targetRole.defaultCockpitModule ?? 0)
+  const nextIdx = allowed.includes(preferred) ? preferred : (allowed[0] ?? 0)
+  if (activeChapter.value !== nextIdx) {
+    activeChapter.value = nextIdx
+    activeSlice.value = CHAPTERS[nextIdx].slice
+    triggerChapterSwap()
+  }
+  if (targetRole.patrolViewScope === 'none') {
+    staffLayerActive.value = false
+    staffDirectoryOpen.value = false
+    stopFollowStaff()
+  }
+}
+
+watch(
+  () => store.roleId,
+  () => {
+    viewMode.value = 'report'
+    selectedEvent.value = null
+    syncCockpitToRole(role.value)
+  },
+  { immediate: true }
+)
+
+watch(
+  allowedModuleIndices,
+  (allowed) => {
+    if (!allowed.includes(activeChapter.value)) {
+      const nextIdx = allowed[0] ?? 0
+      activeChapter.value = nextIdx
+      activeSlice.value = CHAPTERS[nextIdx].slice
+    }
+  }
+)
+
 function selectChapter(idx) {
+  if (!allowedModuleIndices.value.includes(idx)) {
+    showToast(`当前角色「${role.value.name}」未获「${CHAPTERS[idx]?.short}」大屏主题权限，可在信创权限台勾选开通`)
+    return
+  }
+  if (idx !== activeChapter.value || viewMode.value !== 'report') {
+    triggerChapterSwap()
+  }
   stopFollowStaff()
   activeChapter.value = idx
   activeSlice.value = CHAPTERS[idx].slice
@@ -1353,14 +1601,20 @@ function toggleCategoryFilter(catName) {
 function toggleTour() {
   if (tourRunning.value) {
     stopTour()
-    showToast('已暂停五章汇报巡演')
+    showToast('已暂停主题板块轮播巡演')
+    return
+  }
+  const allowed = allowedModuleIndices.value
+  if (allowed.length <= 1) {
+    showToast('当前角色仅授权查看 1 个主题板块，无需轮播')
     return
   }
   viewMode.value = 'report'
   tourRunning.value = true
-  showToast('已开启「长河治理解码」五章自动巡演')
+  showToast('已开启授权板块自动巡演')
   tourTimer = setInterval(() => {
-    selectChapter((activeChapter.value + 1) % CHAPTERS.length)
+    const curPos = Math.max(0, allowed.indexOf(activeChapter.value))
+    selectChapter(allowed[(curPos + 1) % allowed.length])
   }, TOUR_MS)
 }
 
@@ -1393,6 +1647,10 @@ function handleSpatialSelect(item) {
     mapBase.value = 'city3d'
   }
   if (item.kind === 'community') {
+    if (role.value.scope !== '全街道' && item.payload !== role.value.scope) {
+      showToast(`当前角色权限仅限查看「${role.value.scope}」`)
+      return
+    }
     store.selectedCommunity = item.payload
     selectedEvent.value = null
     selectedBuildingIndex.value = -1
@@ -1613,11 +1871,16 @@ function closeRightPenetration() {
   selectedBuildingIndex.value = -1
   selectedEntity.value = null
   focusedFloor.value = null
+  narrowPanel.value = 'map'
   radiusActive.value = false
 }
 
 function handleDispatchStaff({ staff, building }) {
   if (!staff) return
+  if (!role.value.canDispatch) {
+    showToast(`当前角色「${role.value.name}」无派单权限，仅可查看态势`)
+    return
+  }
   const t = nowStr()
   // 优先分派当前选中的事件或该楼待受理/待派单事件
   let targetEv = selectedEvent.value
@@ -1691,6 +1954,10 @@ function handleDispatchStaff({ staff, building }) {
 }
 
 function handleCreateInspection(payload) {
+  if (!role.value.canDispatch) {
+    showToast(`当前角色「${role.value.name}」无发起排查派单权限`)
+    return
+  }
   const t = nowStr()
   const commObj = COMMUNITIES.find((c) => c.name === payload.community) || COMMUNITIES[0]
   const newEv = {
@@ -1764,15 +2031,182 @@ async function openDrill(type, subFilter = '') {
   if (type === 'pop') {
     drill.value = { open: true, ...mod.buildGridPopulationDrill(list, sc, 'pop') }
   } else if (type === 'party') {
-    drill.value = { open: true, ...mod.buildPartyBranchDrill(list, sc) }
+    drill.value = { open: true, ...mod.buildPartyBranchDrill(list, sc, subFilter) }
+  } else if (type === 'committees') {
+    drill.value = { open: true, ...mod.buildCommitteesDrill(list, sc, subFilter) }
+  } else if (type === 'coBuild') {
+    drill.value = { open: true, ...mod.buildUnitResourceDrill(list, sc, 'coBuild', subFilter) }
+  } else if (type === 'militia') {
+    drill.value = { open: true, ...mod.buildMilitiaRosterDrill(list, sc, role.value.canViewArmedRoster) }
+  } else if (type === 'gridStaff') {
+    drill.value = { open: true, ...mod.buildGridStaffDrill(list, sc, subFilter) }
   } else if (type === 'special') {
     drill.value = { open: true, ...mod.buildSpecialGroupDrill(list, sc, subFilter) }
   } else if (type === 'housing') {
     drill.value = { open: true, ...mod.buildHousingDrill(list, sc, 'all') }
   } else if (type === 'economy') {
-    drill.value = { open: true, ...mod.buildUnitResourceDrill(list, sc, 'large') }
+    const base = mod.buildUnitResourceDrill(list, sc, 'large')
+    drill.value = {
+      open: true,
+      ...base,
+      title: subFilter ? `经济发展 · ${subFilter}重点企业明细` : '经济发展 · 规上企业与营收税收明细',
+      subtitle: `${base.subtitle} · 规上产值 ${stats.value.revenue} 亿元 · 年度税收 ${stats.value.tax} 亿元`
+    }
+  } else if (type === 'buildingFirms') {
+    const bldg = CHANGHE_KEY_BUILDINGS.find((b) => b.name === subFilter) || CHANGHE_KEY_BUILDINGS[0]
+    const sampleFirms = [
+      { floor: '16F', firm: `德州天衢数智科技有限公司（${bldg.name}总部）`, industry: '科技与信息', employees: 128, revenue: '2.4 亿元', tax: '1,680 万元', status: '规上重点' },
+      { floor: '12F', firm: `山东鲁北现代供应链管理有限公司`, industry: '现代服务业', employees: 96, revenue: '1.9 亿元', tax: '1,240 万元', status: '规上重点' },
+      { floor: '09F', firm: `德州畅和企服财税咨询集团`, industry: '现代服务业', employees: 74, revenue: '1.1 亿元', tax: '790 万元', status: '楼宇骨干' },
+      { floor: '06F', firm: `华北商贸数字结算中心（德州分部）`, industry: '商贸流通业', employees: 62, revenue: '1.5 亿元', tax: '980 万元', status: '规上重点' },
+      { floor: '04F', firm: `长河街道畅和产业社区企业服务驿站`, industry: '政企服务', employees: 18, revenue: '—', tax: '—', status: '党群阵地' }
+    ]
+    drill.value = {
+      open: true,
+      title: `${bldg.name} · 一楼一档入驻企业明细`,
+      subtitle: `所属社区：畅和产业社区 · 入驻率 ${bldg.occ}% · 在册企业 ${bldg.firms} 家 · 年产值 ${bldg.rev}`,
+      summary: `${bldg.sub}，以下展示重点入驻规上与骨干企业台账`,
+      filters: [{ key: 'industry', label: '所属行业', type: 'chips', allLabel: '全部行业', options: ['科技与信息', '现代服务业', '商贸流通业', '政企服务'] }],
+      columns: [
+        { key: 'floor', label: '楼层', numeric: true },
+        { key: 'firm', label: '入驻企业名称' },
+        { key: 'industry', label: '主导行业' },
+        { key: 'employees', label: '员工数', numeric: true },
+        { key: 'revenue', label: '年产值', numeric: true },
+        { key: 'tax', label: '年度税收', numeric: true },
+        { key: 'status', label: '梯队标签', badgeMap: { '规上重点': 'st-ok', '楼宇骨干': 'st-run', '党群阵地': 'st-warn' } }
+      ],
+      rows: sampleFirms,
+      exportName: `畅和产业社区_${bldg.name}_入驻企业明细`
+    }
+  } else if (type === 'hotline' || type === 'selfClosed') {
+    const isSelf = type === 'selfClosed'
+    const rows = list.map((c) => ({
+      community: c.name,
+      lead: c.lead,
+      hotline12345: c.gov?.hotline12345 ?? 0,
+      hotlineOnTime: `${c.gov?.hotlineOnTime ?? c.gov?.passRate}%`,
+      selfClosed: c.gov?.selfClosed ?? 0,
+      gridStaff: c.gridStaff,
+      status: (c.gov?.hotlineOnTime ?? 95) >= 97 ? '标杆高效' : (c.gov?.hotlineOnTime ?? 95) >= 94 ? '运行平稳' : '重点督办'
+    }))
+    drill.value = {
+      open: true,
+      title: isSelf ? '社会治理 · 网格员自办闭环与抄送统计明细' : '社会治理 · 12345 市民热线 24h 督办明细',
+      subtitle: `口径范围：${sc} · 12345 热线 ${stats.value.hotline12345} 件（按期率 ${stats.value.hotlineOnTime}%）· 自办闭环 ${stats.value.selfClosed} 件`,
+      summary: `覆盖 ${list.length} 个社区，按 24 小时刚性办结时限与自办抄送台账实时汇总`,
+      filters: [{ key: 'status', label: '办理效能', type: 'chips', allLabel: '全部状态', options: ['标杆高效', '运行平稳', '重点督办'] }],
+      columns: [
+        { key: 'community', label: '所属社区' },
+        { key: 'lead', label: '社区书记' },
+        { key: 'hotline12345', label: '12345热线(件)', numeric: true },
+        { key: 'hotlineOnTime', label: '24h按期率', numeric: true },
+        { key: 'selfClosed', label: '网格自办闭环(件)', numeric: true },
+        { key: 'gridStaff', label: '网格员数', numeric: true },
+        { key: 'status', label: '效能评级', badgeMap: { '标杆高效': 'st-ok', '运行平稳': 'st-run', '重点督办': 'st-bad' } }
+      ],
+      rows,
+      exportName: isSelf ? '社会治理_网格自办闭环统计' : '社会治理_12345热线24h督办明细'
+    }
+  } else if (type === 'watchSite') {
+    const rows = moduleData.value.safety.watchSites.map((w) => ({
+      name: w.name,
+      community: w.community,
+      tag: w.tag,
+      status: w.status,
+      note: w.note,
+      checkCycle: '每日早晚双巡'
+    }))
+    drill.value = {
+      open: true,
+      title: subFilter ? `重点场所安全盯防 · ${subFilter}` : '安全生产 · 重点属地场所盯防明细',
+      subtitle: `口径范围：${sc} · 覆盖重点农贸市场、商务楼宇、九小餐饮带与充电棚`,
+      summary: `共监测 ${rows.length} 处重点属地安全载体`,
+      filters: [{ key: 'status', label: '监管状态', type: 'chips', allLabel: '全部状态', options: ['整改督办', '待复核', '限期复检', '排查达标', '运行平稳', '常态盯防'] }],
+      columns: [
+        { key: 'name', label: '重点场所名称' },
+        { key: 'community', label: '属地社区' },
+        { key: 'tag', label: '风险类型' },
+        { key: 'checkCycle', label: '巡检频次' },
+        { key: 'status', label: '当前状态', badgeMap: { '整改督办': 'st-bad', '街道督办': 'st-bad', '待复核': 'st-warn', '限期复检': 'st-warn', '排查达标': 'st-ok', '运行平稳': 'st-ok', '常态盯防': 'st-ok' } },
+        { key: 'note', label: '最新巡检与整改情况' }
+      ],
+      rows,
+      exportName: '安全生产_重点属地场所盯防台账'
+    }
+  } else if (type === 'realtimeStatus') {
+    const rows = COMMUNITIES.map((c) => {
+      const rt = commRealtime(c)
+      return {
+        community: c.name,
+        kind: c.isIndustrial ? '产业社区' : '居民社区',
+        status: rt.label,
+        openCount: rt.openCount,
+        urgentCount: rt.overdueCount + rt.nearDueCount,
+        openHz: rt.openHazards,
+        patrolAlerts: rt.patrolAlertCount,
+        reason: rt.reason
+      }
+    }).filter((r) => !subFilter || r.status === subFilter)
+    drill.value = {
+      open: true,
+      title: `17+1 社区实时运行态势明细${subFilter ? ` · ${subFilter}` : ''}`,
+      subtitle: `共 ${rows.length} 个社区 · 巡查滞留阈值 ${store.patrolThreshold} 分钟`,
+      summary: '完全依据当前在办工单、12345 临期/超时、待销隐患与网格员滞留告警实时驱动',
+      filters: [{ key: 'status', label: '运行状态', type: 'chips', allLabel: '全部状态', options: OVERVIEW_STATUS_META.map((m) => m.label) }],
+      columns: [
+        { key: 'community', label: '社区名称' },
+        { key: 'kind', label: '社区类型' },
+        { key: 'status', label: '运行状态', badgeMap: { 平稳运行: 'st-ok', 常规在办: 'st-run', 临期关注: 'st-warn', 超时督办: 'st-bad' } },
+        { key: 'openCount', label: '在办工单', numeric: true },
+        { key: 'urgentCount', label: '超时/临期', numeric: true },
+        { key: 'openHz', label: '待销隐患', numeric: true },
+        { key: 'patrolAlerts', label: '滞留告警', numeric: true },
+        { key: 'reason', label: '实时判定依据' }
+      ],
+      rows,
+      exportName: '长河街道_17加1社区实时运行态势明细'
+    }
+  } else if (type === 'healthLevel') {
+    const rows = COMMUNITIES.filter((c) => !subFilter || LEVEL_LABEL[commLevel(c)] === subFilter).map((c) => ({
+      community: c.name,
+      kind: c.isIndustrial ? '产业社区' : '居民社区',
+      lead: c.lead,
+      level: LEVEL_LABEL[commLevel(c)],
+      openHz: openHzOf(c),
+      hotlineOnTime: `${c.gov?.hotlineOnTime ?? c.gov?.passRate}%`,
+      revenue: `${c.biz.revenue} 亿`
+    }))
+    drill.value = {
+      open: true,
+      title: `17+1 社区综合治理体检明细${subFilter ? ` · ${subFilter}` : ''}`,
+      subtitle: `共 ${rows.length} 个社区符合当前分级条件`,
+      summary: `含 17 个居民社区与第 18 个畅和产业社区实时体检结果`,
+      filters: [{ key: 'level', label: '综合等级', type: 'chips', allLabel: '全部等级', options: ['标杆', '平稳', '关注', '督办'] }],
+      columns: [
+        { key: 'community', label: '社区名称' },
+        { key: 'kind', label: '社区类型' },
+        { key: 'lead', label: '社区书记' },
+        { key: 'level', label: '体检等级', badgeMap: { 标杆: 'st-ok', 平稳: 'st-run', 关注: 'st-warn', 督办: 'st-bad' } },
+        { key: 'openHz', label: '待销隐患(处)', numeric: true },
+        { key: 'hotlineOnTime', label: '12345按期率', numeric: true },
+        { key: 'revenue', label: '规上产值', numeric: true }
+      ],
+      rows,
+      exportName: '长河街道_17加1社区综合体检明细'
+    }
   } else {
-    drill.value = { open: true, ...mod.buildSafetyHazardsDrill(list, sc, '待销号整改') }
+    const wantStatus = subFilter === '已销号'
+      ? '已闭环销号'
+      : subFilter === '待整改'
+        ? '待销号整改'
+        : (!subFilter && stats.value.openHazards > 0 ? '待销号整改' : '')
+    const base = mod.buildSafetyHazardsDrill(list, sc, wantStatus)
+    drill.value = {
+      open: true,
+      ...base,
+      title: subFilter ? `安全生产 · ${subFilter}隐患台账` : base.title
+    }
   }
   addAuditLog(`驾驶舱下钻查阅「${drill.value.title}」`, '明细下钻')
 }
@@ -1824,6 +2258,10 @@ onBeforeUnmount(() => {
   isViewUnmounted = true
   clearEntranceTimers()
   clearInterval(tourTimer)
+  if (chapterSwapTimer) {
+    clearTimeout(chapterSwapTimer)
+    chapterSwapTimer = null
+  }
   tweenRafs.forEach((id) => cancelAnimationFrame(id))
   tweenRafs.clear()
   if (glazeRaf !== null) {
@@ -1989,7 +2427,7 @@ onBeforeUnmount(() => {
           </Transition>
         </Teleport>
         <CockpitClock />
-        <button type="button" class="ck-btn primary" @click="router.push('/portal')">
+        <button type="button" class="ck-btn primary" @click="router.push(['/portal', '/party', '/economy', '/governance', '/safety'][activeChapter] || '/portal')">
           <span>管理工作台</span>
           <ArrowRight :size="15" />
         </button>
@@ -2005,7 +2443,7 @@ onBeforeUnmount(() => {
           type="button"
           class="ck-btn sq ck-btn-tour"
           :class="{ active: tourRunning }"
-          :title="tourRunning ? '暂停五章巡演' : '开启五章汇报巡演'"
+          :title="tourRunning ? '暂停五大板块巡演' : '开启五大板块轮播巡演'"
           @click="toggleTour"
         >
           <component :is="tourRunning ? Pause : Play" :size="15" />
@@ -2018,7 +2456,7 @@ onBeforeUnmount(() => {
 
     <!-- 满铺实景地图 + 满载实效双悬浮玻璃轨 -->
     <main class="ck-stage" :data-panel="narrowPanel">
-      <!-- 窄屏地图态左上角辖区切换按钮（点击弹起 14 社区快捷选择器，桌面端隐藏） -->
+      <!-- 窄屏地图态左上角辖区切换按钮（点击弹起 17+1 社区快捷选择器，桌面端隐藏） -->
       <button
         type="button"
         class="ck-mobile-scope-btn"
@@ -2026,7 +2464,7 @@ onBeforeUnmount(() => {
         @click="mobileCommOpen = true"
       >
         <span class="ck-msb-dot" :class="{ active: scope !== '全街道' }"></span>
-        <span>{{ scope === '全街道' ? '全街道 · 14 社区' : scope }}</span>
+        <span>{{ scope === '全街道' ? '全街道 · 17+1 社区' : scope }}</span>
         <ChevronDown :size="13" />
       </button>
 
@@ -2074,12 +2512,14 @@ onBeforeUnmount(() => {
               :key="'m-' + c.id"
               type="button"
               class="ck-comm-mini"
-              :class="['h-' + c.health, 'lv-' + commLevel(c), { active: scope === c.name }]"
+              :class="activeSlice === 'overview'
+                ? ['lv-rt-' + commRealtime(c).key, { active: scope === c.name }]
+                : ['h-' + c.health, 'lv-' + commLevel(c), { active: scope === c.name }]"
               :disabled="role.scope !== '全街道' && role.scope !== c.name"
               @click="toggleCommunityLock(c.name); mobileCommOpen = false"
             >
               <span class="c14-name">
-                <i class="c14-dot" :class="'d-' + commLevel(c)"></i>{{ shortName(c.name) }}
+                <i class="c14-dot" :class="commDotClass(c)"></i>{{ shortName(c.name) }}
               </span>
               <strong class="num">{{ commChipText(c) }}</strong>
             </button>
@@ -2192,20 +2632,36 @@ onBeforeUnmount(() => {
         </section>
 
         <div class="ck-map-toprow">
-          <div class="ck-glass-bar" role="group" aria-label="五章汇报导览">
+          <div
+            class="ck-glass-bar ck-chapter-tabs"
+            :class="{ 'is-report-mode': viewMode === 'report' }"
+            :style="{ '--tab-idx': activeChapterPos, '--tab-count': visibleChapters.length }"
+            role="group"
+            aria-label="核心主题板块导览"
+          >
+            <i
+              v-if="viewMode === 'report'"
+              class="ck-pill-slider"
+              :class="{
+                'is-vermilion-light': store.preset === 'vermilion-seal' && !isDark,
+                'is-vermilion-dark': store.preset === 'vermilion-seal' && isDark,
+                'is-dark': isDark && store.preset !== 'vermilion-seal'
+              }"
+              aria-hidden="true"
+            ></i>
             <button
-              v-for="(ch, idx) in CHAPTERS"
+              v-for="ch in visibleChapters"
               :key="ch.id"
               type="button"
               class="ck-pill"
               :title="ch.label"
-              :class="{ active: activeChapter === idx && viewMode === 'report' }"
-              @click="viewMode = 'report'; selectChapter(idx)"
+              :class="{ active: activeChapter === ch.idx && viewMode === 'report' }"
+              @click="selectChapter(ch.idx); viewMode = 'report'"
             >
               {{ ch.short }}
               <i
-                v-if="tourRunning && activeChapter === idx && viewMode === 'report'"
-                :key="'tp-' + idx"
+                v-if="tourRunning && activeChapter === ch.idx && viewMode === 'report'"
+                :key="'tp-' + ch.idx"
                 class="ck-tour-progress"
                 :style="{ animationDuration: TOUR_MS + 'ms' }"
                 aria-hidden="true"
@@ -2216,9 +2672,13 @@ onBeforeUnmount(() => {
 
         <div class="ck-chapter-brief" role="status">
           <span class="ck-brief-badge">{{ viewMode === 'report' ? '专题研判' : '日常调度' }}</span>
-          <span class="ck-brief-text">
-            {{ viewMode === 'report' ? chapterConclusion : `当前在办事项 ${stats.openEvents.length} 件${stats.overdueCnt ? `，其中已超时 ${stats.overdueCnt} 件` : ''}，点击地图热区或左侧待办即可穿透处置与督办。` }}
-          </span>
+          <div class="ck-brief-swap" :class="{ 'is-swapping': chapterSwapping }">
+            <Transition name="ck-text-drop">
+              <span :key="'B-' + (viewMode === 'report' ? activeChapter : 'd')" class="ck-brief-text">
+                {{ viewMode === 'report' ? chapterConclusion : `当前在办事项 ${stats.openEvents.length} 件${stats.overdueCnt ? `，其中已超时 ${stats.overdueCnt} 件` : ''}，点击地图热区或左侧待办即可穿透处置与督办。` }}
+              </span>
+            </Transition>
+          </div>
           <button
             v-if="scope !== '全街道' && role.scope === '全街道'"
             type="button"
@@ -2229,6 +2689,12 @@ onBeforeUnmount(() => {
             <span>已锁定：{{ scope }}</span>
             <X :size="11" />
           </button>
+          <div v-else-if="activeSlice === 'overview'" class="ck-brief-health num">
+            <span><i class="c14-dot d-rt-calm"></i>平稳 {{ stats.realtimeCounts.calm }}</span>
+            <span><i class="c14-dot d-rt-active"></i>在办 {{ stats.realtimeCounts.active }}</span>
+            <span><i class="c14-dot d-rt-near"></i>临期 {{ stats.realtimeCounts.near }}</span>
+            <span><i class="c14-dot d-rt-overdue"></i>督办 {{ stats.realtimeCounts.overdue }}</span>
+          </div>
           <div v-else class="ck-brief-health num">
             <span><i class="c14-dot d-lead"></i>标杆 {{ stats.healthCounts.lead }}</span>
             <span><i class="c14-dot d-ok"></i>平稳 {{ stats.healthCounts.ok }}</span>
@@ -2285,14 +2751,20 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- 左悬浮轨：4 大饱满实效数据板块（随 14 社区与五章全量动态联动） -->
+      <!-- 左悬浮轨：随 5 大模块（全域总览 + 党的建设 / 经济发展 / 社会治理 / 安全生产）独立定制，丝滑切换 -->
       <aside class="ck-rail ck-rail-left ck-dense-rail">
         <template v-if="viewMode === 'report'">
           <div class="ck-rail-title ck-tight-title">
             <span class="ck-title-plaque">
               <span class="ck-title-plaque-body">
                 <i class="ck-title-emblem" aria-hidden="true"></i>
-                <span class="ck-title-text">人口结构与重点关怀</span>
+                <span class="ck-title-swap">
+                  <Transition name="ck-text-drop">
+                    <span :key="'LT-' + activeChapter" class="ck-title-text">
+                      {{ ['全域家底总览', '党建组织架构', '经济楼宇脉动', '治理热线效能', '安全隐患态势'][activeChapter] }}
+                    </span>
+                  </Transition>
+                </span>
               </span>
               <svg class="ck-title-tail" width="20" height="27" viewBox="0 0 20 27" aria-hidden="true">
                 <path d="M 0,0 L 14,0 L 4,27 L 0,27 Z" fill="var(--ck-plaque-bg-end)" />
@@ -2300,202 +2772,317 @@ onBeforeUnmount(() => {
                 <line x1="17.8" y1="0.8" x2="8.2" y2="26.2" stroke="var(--ck-plaque-slash)" stroke-width="1.6" stroke-linecap="round" />
               </svg>
             </span>
-            <button type="button" class="ck-mini-link" @click="openDrill('special')">{{ scope }} · 明细 ›</button>
+            <button
+              type="button"
+              class="ck-mini-link"
+              @click="openDrill(['pop', 'party', 'economy', 'hotline', 'hazards'][activeChapter])"
+            >
+              {{ scope === '全街道' ? '全街道' : shortName(scope) }} · 明细 ›
+            </button>
           </div>
 
-          <!-- 板块 1：人口结构环 + 四类重点关怀底数 -->
-          <section class="ck-block ck-tight-block">
-            <div class="ck-ring-wrap ck-ring-compact">
-              <div class="ck-ring-box-sm" @mouseleave="hoveredPopSeg = ''">
-                <svg viewBox="0 0 88 88" width="82" height="82" aria-hidden="true">
-                  <circle cx="44" cy="44" r="35" fill="none" stroke="rgba(160,160,160,0.16)" stroke-width="8" />
-                  <circle
-                    cx="44" cy="44" r="35" fill="none" stroke="var(--chart-1)"
-                    class="ck-ring-arc"
-                    :class="{ active: hoveredPopSeg === 'youth', dimmed: hoveredPopSeg && hoveredPopSeg !== 'youth' }"
-                    :stroke-width="hoveredPopSeg === 'youth' ? 10.5 : 8"
-                    :stroke-dasharray="`${ringArcs.y} ${RING_C}`"
-                    transform="rotate(-90 44 44)"
-                    @mouseenter="hoveredPopSeg = 'youth'"
-                  />
-                  <circle
-                    cx="44" cy="44" r="35" fill="none" stroke="var(--chart-2)"
-                    class="ck-ring-arc"
-                    :class="{ active: hoveredPopSeg === 'elder', dimmed: hoveredPopSeg && hoveredPopSeg !== 'elder' }"
-                    :stroke-width="hoveredPopSeg === 'elder' ? 10.5 : 8"
-                    :stroke-dasharray="`${ringArcs.e} ${RING_C}`"
-                    :stroke-dashoffset="-ringArcs.y"
-                    transform="rotate(-90 44 44)"
-                    @mouseenter="hoveredPopSeg = 'elder'"
-                  />
-                  <circle
-                    cx="44" cy="44" r="35" fill="none" stroke="var(--chart-3)"
-                    class="ck-ring-arc"
-                    :class="{ active: hoveredPopSeg === 'teen', dimmed: hoveredPopSeg && hoveredPopSeg !== 'teen' }"
-                    :stroke-width="hoveredPopSeg === 'teen' ? 10.5 : 8"
-                    :stroke-dasharray="`${ringArcs.t} ${RING_C}`"
-                    :stroke-dashoffset="-(ringArcs.y + ringArcs.e)"
-                    transform="rotate(-90 44 44)"
-                    @mouseenter="hoveredPopSeg = 'teen'"
-                  />
-                </svg>
-                <div class="ck-ring-center">
-                  <strong class="num" style="font-size: 19px" :style="popRingCenter.color ? { color: popRingCenter.color } : null">{{ popRingCenter.pct }}<small style="font-size: 10px">%</small></strong>
-                  <span style="font-size: 10px">{{ popRingCenter.label }}</span>
-                </div>
-              </div>
-              <div class="ck-legend-list" style="gap: 4px; font-size: 11.5px" @mouseleave="hoveredPopSeg = ''">
-                <div class="ck-pop-lg-row" :class="{ active: hoveredPopSeg === 'youth' }" @mouseenter="hoveredPopSeg = 'youth'"><i style="background: var(--chart-1)"></i><span>中青年</span><strong class="num">{{ shownNum(tw.youth) }}%</strong></div>
-                <div class="ck-pop-lg-row" :class="{ active: hoveredPopSeg === 'elder' }" @mouseenter="hoveredPopSeg = 'elder'"><i style="background: var(--chart-2)"></i><span>老年人</span><strong class="num">{{ shownNum(tw.elder) }}%</strong></div>
-                <div class="ck-pop-lg-row" :class="{ active: hoveredPopSeg === 'teen' }" @mouseenter="hoveredPopSeg = 'teen'"><i style="background: var(--chart-3)"></i><span>在校生</span><strong class="num">{{ shownNum(tw.teen) }}%</strong></div>
-                <div class="ck-legend-foot"><span style="white-space: nowrap">户籍 {{ stats.hukouPct }}%</span><span style="white-space: nowrap">格均 {{ stats.avgPerGrid.toLocaleString() }} 人</span></div>
-              </div>
-            </div>
-
-            <div class="ck-quad-strip">
-              <button type="button" class="ck-quad-cell" style="--cell-tone: var(--ck-warn)" title="点击下钻独居高龄建档明细" @click="openDrill('special', '独居高龄')">
-                <span>独居高龄</span>
-                <strong class="num">{{ shownNum(tw.elderAlone) }}</strong>
-              </button>
-              <button type="button" class="ck-quad-cell" style="--cell-tone: var(--chart-2)" title="点击下钻低保特困建档明细" @click="openDrill('special', '低保特困')">
-                <span>低保特困</span>
-                <strong class="num">{{ shownNum(tw.lowIncome) }}</strong>
-              </button>
-              <button type="button" class="ck-quad-cell" style="--cell-tone: var(--chart-5)" title="点击下钻持证残障帮扶明细" @click="openDrill('special', '持证残障')">
-                <span>残障帮扶</span>
-                <strong class="num">{{ shownNum(tw.disabled) }}</strong>
-              </button>
-              <button type="button" class="ck-quad-cell" style="--cell-tone: var(--primary)" title="点击下钻重点优抚对象明细" @click="openDrill('special', '重点优抚')">
-                <span>重点优抚</span>
-                <strong class="num">{{ shownNum(tw.veteran) }}</strong>
-              </button>
-            </div>
-          </section>
-
-          <!-- 板块 2：房屋资产与经济主体脉动 -->
-          <section class="ck-block ck-tight-block">
-            <button type="button" class="ck-block-head" @click="openDrill('economy')">
-              <span class="ck-block-label">房屋资产与经济脉动</span>
-              <span class="ck-block-note num">{{ stats.buildings }} 栋 · 物业 {{ stats.avgPropertyRate }}%</span>
-            </button>
-            <div class="ck-share-bar" title="房屋居住结构：自住 / 出租 / 空置">
-              <i :style="{ width: stats.selfPct + '%', background: 'var(--chart-2)' }"></i>
-              <i :style="{ width: stats.rentPct + '%', background: 'var(--chart-3)' }"></i>
-              <i :style="{ width: stats.vacantPct + '%', background: 'var(--chart-5)' }"></i>
-            </div>
-            <div class="ck-bar-caption num">
-              <span><i style="background: var(--chart-2)"></i>自住 <b>{{ stats.selfPct }}%</b></span>
-              <span><i style="background: var(--chart-3)"></i>出租 <b>{{ stats.rentPct }}%</b></span>
-              <span><i style="background: var(--chart-5)"></i>空置 <b>{{ stats.vacantPct }}%</b></span>
-            </div>
-            <div class="ck-trio-compact">
-              <button type="button" class="ck-mini-stat" style="--cell-tone: var(--chart-4)" @click="openDrill('economy')">
-                <span>规上企业</span>
-                <strong class="num">{{ shownNum(tw.largeEnt) }}<small>家</small></strong>
-              </button>
-              <button type="button" class="ck-mini-stat" style="--cell-tone: var(--primary)" @click="openDrill('economy')">
-                <span>规上产值</span>
-                <strong class="num">{{ shownNum(tw.revenue, 1) }}<small>亿</small></strong>
-              </button>
-              <button type="button" class="ck-mini-stat" style="--cell-tone: var(--chart-5)" @click="openDrill('economy')">
-                <span>吸纳就业</span>
-                <strong class="num">{{ shownNum(tw.employeesWan, 2) }}<small>万</small></strong>
-              </button>
-            </div>
-          </section>
-
-          <!-- 板块 3：当前汇报章 · 专题实数 + 全街道排行（随五章交叉淡入切换，排行按剩余高度整条适配） -->
-          <section class="ck-block ck-tight-block ck-chapter-block">
-            <div class="ck-block-head">
-              <span class="ck-block-label">{{ currentChapterObj.label }}</span>
-              <span class="ck-block-note">{{ rankBoard.note }}</span>
-            </div>
-
-            <Transition name="ck-swap" mode="out-in" :duration="{ enter: 760, leave: 150 }">
-              <div :key="activeChapter" class="ck-chapter-body">
-                <div v-if="activeChapter === 0" class="ck-trio-compact">
-                  <div class="ck-mini-stat" style="--cell-tone: var(--primary)"><span>基层支部</span><strong class="num">{{ stats.branches }}<small>个</small></strong></div>
-                  <div class="ck-mini-stat" style="--cell-tone: var(--chart-2)"><span>网格力量</span><strong class="num">{{ stats.gridStaff + stats.publicPost }}<small>人</small></strong></div>
-                  <div class="ck-mini-stat" style="--cell-tone: var(--chart-3)"><span>共驻单位</span><strong class="num">{{ stats.coBuild }}<small>家</small></strong></div>
-                </div>
-                <div v-else-if="activeChapter === 1" class="ck-dual-compact">
-                  <div class="ck-mini-stat" style="--cell-tone: var(--ck-ok)"><span>安全检查覆盖率</span><strong class="num">{{ stats.avgCoverage }}<small>%</small></strong></div>
-                  <div class="ck-mini-stat" style="--cell-tone: var(--chart-2)"><span>政务抽查合格率</span><strong class="num">{{ stats.avgGovPass }}<small>%</small></strong></div>
-                </div>
-                <div v-else-if="activeChapter === 2" class="ck-dual-compact">
-                  <div class="ck-mini-stat" style="--cell-tone: var(--ck-warn)"><span>重点监管企业</span><strong class="num">{{ stats.regEnt }}<small>家</small></strong></div>
-                  <div class="ck-mini-stat" style="--cell-tone: var(--ck-ok)"><span>隐患整改销号率</span><strong class="num">{{ stats.fixRate }}<small>%</small></strong></div>
-                </div>
-                <div v-else-if="activeChapter === 3" class="ck-quad-strip">
-                  <div class="ck-quad-cell" style="--cell-tone: var(--ck-run)"><span>易涝点</span><strong class="num">{{ stats.floodPts }}</strong></div>
-                  <div class="ck-quad-cell" style="--cell-tone: var(--ck-danger)"><span>防火点</span><strong class="num">{{ stats.firePts }}</strong></div>
-                  <div class="ck-quad-cell" style="--cell-tone: var(--chart-2)"><span>河道公里</span><strong class="num">{{ stats.riversKm }}</strong></div>
-                  <div class="ck-quad-cell" style="--cell-tone: var(--chart-5)"><span>裸土万㎡</span><strong class="num">{{ stats.bareSoilWan }}</strong></div>
-                </div>
-                <template v-else>
-                  <div class="ck-aid-grid">
-                    <div class="ck-mini-stat" style="--cell-tone: var(--chart-2)"><span>轮椅</span><strong class="num">{{ stats.aidDetail.wheelchair }}</strong></div>
-                    <div class="ck-mini-stat" style="--cell-tone: var(--chart-3)"><span>拐杖</span><strong class="num">{{ stats.aidDetail.crutch }}</strong></div>
-                    <div class="ck-mini-stat" style="--cell-tone: var(--primary)"><span>急救箱</span><strong class="num">{{ stats.aidDetail.medkit }}</strong></div>
-                    <div class="ck-mini-stat" style="--cell-tone: var(--chart-4)"><span>工具箱</span><strong class="num">{{ stats.aidDetail.toolbox }}</strong></div>
-                    <div class="ck-mini-stat" style="--cell-tone: var(--chart-5)"><span>爱心伞</span><strong class="num">{{ stats.aidDetail.umbrella }}</strong></div>
+          <div class="ck-rail-swap-viewport" :class="{ 'is-swapping': chapterSwapping }">
+            <i
+              v-if="chapterSwapping"
+              :key="'LB-' + chapterSwapSeq"
+              class="ck-swap-band"
+              aria-hidden="true"
+            ></i>
+            <Transition name="ck-curtain">
+              <div :key="'L-' + activeChapter" class="ck-rail-swap-body">
+              <!-- ==================== 左栏 · 模块 0：全域总览 ==================== -->
+              <template v-if="activeChapter === 0">
+                <section class="ck-block ck-tight-block">
+                  <div class="ck-ring-wrap ck-ring-compact">
+                    <div class="ck-ring-box-sm" @mouseleave="hoveredPopSeg = ''">
+                      <svg viewBox="0 0 88 88" width="80" height="80" aria-hidden="true">
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="rgba(160,160,160,0.16)" stroke-width="8" />
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="var(--chart-1)" class="ck-ring-arc" :class="{ active: hoveredPopSeg === 'youth', dimmed: hoveredPopSeg && hoveredPopSeg !== 'youth' }" :stroke-width="hoveredPopSeg === 'youth' ? 10.5 : 8" :stroke-dasharray="`${ringArcs.y} ${RING_C}`" transform="rotate(-90 44 44)" @mouseenter="hoveredPopSeg = 'youth'" />
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="var(--chart-2)" class="ck-ring-arc" :class="{ active: hoveredPopSeg === 'elder', dimmed: hoveredPopSeg && hoveredPopSeg !== 'elder' }" :stroke-width="hoveredPopSeg === 'elder' ? 10.5 : 8" :stroke-dasharray="`${ringArcs.e} ${RING_C}`" :stroke-dashoffset="-ringArcs.y" transform="rotate(-90 44 44)" @mouseenter="hoveredPopSeg = 'elder'" />
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="var(--chart-3)" class="ck-ring-arc" :class="{ active: hoveredPopSeg === 'teen', dimmed: hoveredPopSeg && hoveredPopSeg !== 'teen' }" :stroke-width="hoveredPopSeg === 'teen' ? 10.5 : 8" :stroke-dasharray="`${ringArcs.t} ${RING_C}`" :stroke-dashoffset="-(ringArcs.y + ringArcs.e)" transform="rotate(-90 44 44)" @mouseenter="hoveredPopSeg = 'teen'" />
+                      </svg>
+                      <div class="ck-ring-center">
+                        <strong class="num" style="font-size: 18px" :style="popRingCenter.color ? { color: popRingCenter.color } : null">{{ popRingCenter.pct }}<small style="font-size: 10px">%</small></strong>
+                        <span style="font-size: 10px">{{ popRingCenter.label }}</span>
+                      </div>
+                    </div>
+                    <div class="ck-legend-list" style="gap: 4px; font-size: 11.5px" @mouseleave="hoveredPopSeg = ''">
+                      <div class="ck-pop-lg-row" :class="{ active: hoveredPopSeg === 'youth' }" @mouseenter="hoveredPopSeg = 'youth'"><i style="background: var(--chart-1)"></i><span>中青年</span><strong class="num">{{ shownNum(tw.youth) }}%</strong></div>
+                      <div class="ck-pop-lg-row" :class="{ active: hoveredPopSeg === 'elder' }" @mouseenter="hoveredPopSeg = 'elder'"><i style="background: var(--chart-2)"></i><span>老年人</span><strong class="num">{{ shownNum(tw.elder) }}%</strong></div>
+                      <div class="ck-pop-lg-row" :class="{ active: hoveredPopSeg === 'teen' }" @mouseenter="hoveredPopSeg = 'teen'"><i style="background: var(--chart-3)"></i><span>在校生</span><strong class="num">{{ shownNum(tw.teen) }}%</strong></div>
+                      <div class="ck-legend-foot"><span style="white-space: nowrap">户籍 {{ stats.hukouPct }}%</span><span style="white-space: nowrap">格均 {{ stats.avgPerGrid.toLocaleString() }} 人</span></div>
+                    </div>
                   </div>
-                  <p class="ck-note-p">{{ stats.commCount }} 处共享辅助站在库物资合计 <b class="num">{{ stats.aidItems }}</b> 件，楼栋档案内可就近调拨。</p>
-                </template>
+                  <div class="ck-quad-strip">
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--primary)" title="进入党的建设模块" @click="selectChapter(1)"><span>党的建设</span><strong class="num">{{ stats.branches }}<small>支部</small></strong></button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--chart-4)" title="进入经济发展模块" @click="selectChapter(2)"><span>经济发展</span><strong class="num">{{ stats.revenue }}<small>亿</small></strong></button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--chart-2)" title="进入社会治理模块" @click="selectChapter(3)"><span>社会治理</span><strong class="num">{{ stats.hotlineOnTime }}<small>%</small></strong></button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--ck-warn)" title="进入安全生产模块" @click="selectChapter(4)"><span>安全生产</span><strong class="num">{{ stats.fixRate }}<small>%</small></strong></button>
+                  </div>
+                </section>
 
-                <div ref="rankListEl" class="ck-rank-list ck-rank-fit">
-                  <button
-                    v-for="(r, rIdx) in rankRowsShown"
-                    :key="r.c.id"
-                    type="button"
-                    class="ck-rank-row"
-                    :class="{ 'is-scope': r.isScope, 'is-clipped': rIdx >= rankFit }"
-                    :tabindex="rIdx >= rankFit ? -1 : 0"
-                    @click="toggleCommunityLock(r.c.name)"
-                  >
-                    <span class="ck-rank-no num">{{ r.rank }}</span>
-                    <span class="ck-rank-name">{{ shortName(r.c.name) }}</span>
-                    <span class="ck-cat-track"><i :style="{ width: r.pct + '%', background: r.color }"></i></span>
-                    <b class="num" :style="activeChapter === 1 ? { color: r.color } : null">{{ r.text }}</b>
+                <section class="ck-block ck-tight-block">
+                  <button type="button" class="ck-block-head" @click="openDrill('economy')">
+                    <span class="ck-block-label">产业与楼宇基座</span>
+                    <span class="ck-block-note num">{{ stats.bizBuildings }} 栋楼宇 · 入驻 {{ stats.avgOccupancy }}% ›</span>
                   </button>
-                </div>
-              </div>
-            </Transition>
-          </section>
+                  <div class="ck-trio-compact">
+                    <button type="button" class="ck-mini-stat" style="--cell-tone: var(--chart-4)" title="点击查看规上企业明细" @click="openDrill('economy')"><span>规上企业</span><strong class="num">{{ shownNum(tw.largeEnt) }}<small>家</small></strong></button>
+                    <button type="button" class="ck-mini-stat" style="--cell-tone: var(--primary)" title="点击查看税收与产值明细" @click="openDrill('economy')"><span>年度税收</span><strong class="num">{{ stats.tax }}<small>亿</small></strong></button>
+                    <button type="button" class="ck-mini-stat" style="--cell-tone: var(--chart-5)" title="点击查看企业用工与就业明细" @click="openDrill('economy')"><span>吸纳就业</span><strong class="num">{{ shownNum(tw.employeesWan, 2) }}<small>万</small></strong></button>
+                  </div>
+                  <button
+                    v-if="stats.industrialComm"
+                    type="button"
+                    class="ck-ind-banner"
+                    :class="{ active: scope === stats.industrialComm.name }"
+                    title="点击进入经济发展并聚焦畅和产业社区"
+                    @click="selectChapter(2); toggleCommunityLock(stats.industrialComm.name)"
+                  >
+                    <span class="ck-ind-tag">第18社区</span>
+                    <span class="ck-ind-name">畅和产业社区</span>
+                    <b class="num">{{ stats.industrialComm.biz.buildings }}栋 · {{ stats.industrialComm.biz.revenue }}亿 ›</b>
+                  </button>
+                </section>
 
-          <!-- 板块 4：基层减负「数据直达」宽表采集脉搏（锁定社区时仅显示分派至本社区的任务） -->
-          <section class="ck-block ck-tight-block">
-            <button type="button" class="ck-block-head" @click="router.push('/data-direct')">
-              <span class="ck-block-label">数据直达 · 一表通减负</span>
-              <span class="ck-accent-pill num">{{ scope === '全街道' ? '归并减负 78% ›' : '本社区配额 ›' }}</span>
-            </button>
-            <div class="ck-direct-list">
-              <button
-                v-for="(t, tIdx) in stats.directTasks"
-                :key="t.id"
-                type="button"
-                class="ck-direct-item"
-                :title="`${t.title}（${t.done}/${t.total} 条 · ${t.pct}%）`"
-                :style="{ '--task-tone': t.pct >= 100 ? 'var(--ck-ok)' : (tIdx === 0 ? 'var(--chart-2)' : 'var(--primary)') }"
-                @click="router.push('/data-direct')"
-              >
-                <div class="ck-direct-top">
-                  <span>{{ t.title }}</span>
-                  <b class="num">{{ t.done }}/{{ t.total }} 条 · <em>{{ t.pct }}%</em></b>
-                </div>
-                <div class="ck-cat-track">
-                  <i :style="{ width: Math.max(t.pct, 4) + '%', background: 'var(--task-tone)' }"></i>
-                </div>
-              </button>
-              <div v-if="!stats.directTasks.length" class="ck-empty-card">
-                <span class="ck-empty-badge">无待采</span>
-                <div class="ck-empty-body">
-                  <strong>{{ scope }}本期无分派的宽表采集任务</strong>
-                  <span>街道各科室下发任务后将在此同步进度</span>
-                </div>
-              </div>
+                <section class="ck-block ck-tight-block">
+                  <button type="button" class="ck-block-head" @click="openDrill('realtimeStatus')">
+                    <span class="ck-block-label">17+1 社区实时运行态势</span>
+                    <span class="ck-block-note num">实时驱动 ›</span>
+                  </button>
+                  <div class="ck-quad-strip">
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: #0d9488" title="查看平稳运行社区明细" @click="openDrill('realtimeStatus', '平稳运行')"><span>平稳</span><strong class="num">{{ stats.realtimeCounts.calm }}<small>个</small></strong></button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: #6366f1" title="查看常规在办社区明细" @click="openDrill('realtimeStatus', '常规在办')"><span>在办</span><strong class="num">{{ stats.realtimeCounts.active }}<small>个</small></strong></button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: #9333ea" title="查看临期关注社区明细" @click="openDrill('realtimeStatus', '临期关注')"><span>临期</span><strong class="num">{{ stats.realtimeCounts.near }}<small>个</small></strong></button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: #be185d" title="查看超时督办社区明细" @click="openDrill('realtimeStatus', '超时督办')"><span>督办</span><strong class="num">{{ stats.realtimeCounts.overdue }}<small>个</small></strong></button>
+                  </div>
+                </section>
+
+                <section class="ck-block ck-tight-block ck-fill-block">
+                  <button type="button" class="ck-block-head" @click="safePush('/data-direct', '数据直达')">
+                    <span class="ck-block-label">数据直达 · 一表通减负</span>
+                    <span class="ck-accent-pill num">{{ scope === '全街道' ? '归并减负 78% ›' : '本社区配额 ›' }}</span>
+                  </button>
+                  <div class="ck-direct-list">
+                    <button
+                      v-for="(t, tIdx) in stats.directTasks.slice(0, 2)"
+                      :key="t.id"
+                      type="button"
+                      class="ck-direct-item"
+                      :style="{ '--task-tone': t.pct >= 100 ? 'var(--ck-ok)' : (tIdx === 0 ? 'var(--chart-2)' : 'var(--primary)') }"
+                      @click="safePush('/data-direct', '数据直达')"
+                    >
+                      <div class="ck-direct-top">
+                        <span>{{ t.title }}</span>
+                        <b class="num">{{ t.done }}/{{ t.total }} · <em>{{ t.pct }}%</em></b>
+                      </div>
+                      <div class="ck-cat-track"><i :style="{ width: Math.max(t.pct, 4) + '%', background: 'var(--task-tone)' }"></i></div>
+                    </button>
+                  </div>
+                </section>
+              </template>
+
+              <!-- ==================== 左栏 · 模块 1：党的建设 ==================== -->
+              <template v-else-if="activeChapter === 1">
+                <section class="ck-block ck-tight-block">
+                  <div class="ck-ring-wrap ck-ring-compact">
+                    <div class="ck-ring-box-sm">
+                      <svg viewBox="0 0 88 88" width="80" height="80" aria-hidden="true">
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="rgba(160,160,160,0.16)" stroke-width="8" />
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="var(--primary)" :stroke-dasharray="`${moduleData.party.partyArcs.a} ${RING_C}`" stroke-width="8" transform="rotate(-90 44 44)" />
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="var(--chart-4)" :stroke-dasharray="`${moduleData.party.partyArcs.b} ${RING_C}`" :stroke-dashoffset="-moduleData.party.partyArcs.a" stroke-width="8" transform="rotate(-90 44 44)" />
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="var(--chart-2)" :stroke-dasharray="`${moduleData.party.partyArcs.c} ${RING_C}`" :stroke-dashoffset="-(moduleData.party.partyArcs.a + moduleData.party.partyArcs.b)" stroke-width="8" transform="rotate(-90 44 44)" />
+                      </svg>
+                      <div class="ck-ring-center">
+                        <strong class="num" style="font-size: 16px; color: var(--primary)">{{ stats.party.toLocaleString() }}</strong>
+                        <span style="font-size: 10px">在册党员</span>
+                      </div>
+                    </div>
+                    <div class="ck-legend-list" style="gap: 4px; font-size: 11.5px">
+                      <div><i style="background: var(--primary)"></i><span>社区直管党员</span><strong class="num">{{ moduleData.party.pDirectPct }}%</strong></div>
+                      <div><i style="background: var(--chart-4)"></i><span>两新楼宇党员</span><strong class="num">{{ moduleData.party.pBizPct }}%</strong></div>
+                      <div><i style="background: var(--chart-2)"></i><span>离退休老党员</span><strong class="num">{{ moduleData.party.pRetirePct }}%</strong></div>
+                      <div class="ck-legend-foot"><span style="white-space: nowrap">支均 {{ Math.round(stats.party / Math.max(1, stats.branches)) }} 名</span><span style="white-space: nowrap">阵地覆盖 100%</span></div>
+                    </div>
+                  </div>
+                  <div class="ck-quad-strip">
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--primary)" title="下钻基层党支部明细" @click="openDrill('party')"><span>基层支部</span><strong class="num">{{ stats.branches }}</strong></button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--chart-2)" title="下钻社区两委班子名册" @click="openDrill('committees')"><span>社区两委</span><strong class="num">{{ stats.committees }}</strong></button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--chart-4)" title="下钻共驻共建单位明细" @click="openDrill('coBuild')"><span>共驻单位</span><strong class="num">{{ stats.coBuild }}</strong></button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--ck-ok)" title="查看党群服务阵地详情" @click="openDrill('party')"><span>党群阵地</span><strong class="num">{{ stats.commCount }}</strong></button>
+                  </div>
+                </section>
+
+                <section class="ck-block ck-tight-block ck-chapter-block">
+                  <div class="ck-block-head">
+                    <span class="ck-block-label">17+1 社区在册党员排行</span>
+                    <button type="button" class="ck-mini-link" @click="openDrill('party')">支部明细 ›</button>
+                  </div>
+                  <div ref="rankListEl" class="ck-rank-list ck-rank-fit">
+                    <button v-for="(r, rIdx) in rankRowsShown" :key="r.c.id" type="button" class="ck-rank-row" :class="{ 'is-scope': r.isScope, 'is-clipped': rIdx >= rankFit }" :tabindex="rIdx >= rankFit ? -1 : 0" @click="toggleCommunityLock(r.c.name)">
+                      <span class="ck-rank-no num">{{ r.rank }}</span>
+                      <span class="ck-rank-name">{{ shortName(r.c.name) }}</span>
+                      <span class="ck-cat-track"><i :style="{ width: r.pct + '%', background: r.color }"></i></span>
+                      <b class="num">{{ r.text }}</b>
+                    </button>
+                  </div>
+                </section>
+              </template>
+
+              <!-- ==================== 左栏 · 模块 2：经济发展 ==================== -->
+              <template v-else-if="activeChapter === 2">
+                <section class="ck-block ck-tight-block">
+                  <div class="ck-ring-wrap ck-ring-compact">
+                    <div class="ck-ring-box-sm">
+                      <svg viewBox="0 0 88 88" width="80" height="80" aria-hidden="true">
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="rgba(160,160,160,0.16)" stroke-width="8" />
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="var(--primary)" :stroke-dasharray="`${moduleData.economy.econArcs.a} ${RING_C}`" stroke-width="8" transform="rotate(-90 44 44)" />
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="var(--chart-4)" :stroke-dasharray="`${moduleData.economy.econArcs.b} ${RING_C}`" :stroke-dashoffset="-moduleData.economy.econArcs.a" stroke-width="8" transform="rotate(-90 44 44)" />
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="var(--chart-2)" :stroke-dasharray="`${moduleData.economy.econArcs.c} ${RING_C}`" :stroke-dashoffset="-(moduleData.economy.econArcs.a + moduleData.economy.econArcs.b)" stroke-width="8" transform="rotate(-90 44 44)" />
+                      </svg>
+                      <div class="ck-ring-center">
+                        <strong class="num" style="font-size: 16px; color: var(--chart-4)">{{ stats.ent.toLocaleString() }}</strong>
+                        <span style="font-size: 10px">市场主体</span>
+                      </div>
+                    </div>
+                    <div class="ck-legend-list" style="gap: 4px; font-size: 11.5px">
+                      <div><i style="background: var(--primary)"></i><span>规上企业</span><strong class="num">{{ stats.largeEnt }} 家</strong></div>
+                      <div><i style="background: var(--chart-4)"></i><span>规下小微</span><strong class="num">{{ stats.smallEnt.toLocaleString() }} 家</strong></div>
+                      <div><i style="background: var(--chart-2)"></i><span>个体工商户</span><strong class="num">{{ stats.selfBiz.toLocaleString() }} 户</strong></div>
+                      <div class="ck-legend-foot"><span style="white-space: nowrap">楼宇 {{ stats.bizBuildings }} 栋</span><span style="white-space: nowrap">入驻 {{ stats.avgOccupancy }}%</span></div>
+                    </div>
+                  </div>
+                  <div class="ck-quad-strip">
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--chart-4)" title="下钻规上产值企业明细" @click="openDrill('economy')"><span>规上产值</span><strong class="num">{{ stats.revenue }}<small>亿</small></strong></button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--primary)" title="下钻年度纳税企业明细" @click="openDrill('economy')"><span>年度税收</span><strong class="num">{{ stats.tax }}<small>亿</small></strong></button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--ck-ok)" title="查看经济增长重点企业" @click="openDrill('economy')"><span>同比增速</span><strong class="num">+{{ stats.avgGrowth }}<small>%</small></strong></button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--chart-5)" title="查看企业吸纳就业明细" @click="openDrill('economy')"><span>吸纳就业</span><strong class="num">{{ stats.employeesWan }}<small>万</small></strong></button>
+                  </div>
+                </section>
+
+                <section class="ck-block ck-tight-block ck-fill-block">
+                  <button type="button" class="ck-block-head" @click="toggleCommunityLock('畅和产业社区')">
+                    <span class="ck-block-label">畅和产业社区 · 重点商务楼宇</span>
+                    <span class="ck-accent-pill num">11栋 · 48.6亿 ›</span>
+                  </button>
+                  <div class="ck-bldg-list">
+                    <button
+                      v-for="b in moduleData.economy.buildings"
+                      :key="b.name"
+                      type="button"
+                      class="ck-bldg-row"
+                      :title="`点击查看 ${b.name} 一楼一档入驻企业明细`"
+                      @click="toggleCommunityLock('畅和产业社区'); openDrill('buildingFirms', b.name)"
+                    >
+                      <div class="ck-bldg-main">
+                        <strong>{{ b.name }}</strong>
+                        <small>{{ b.sub }} · {{ b.firms }} 家企业</small>
+                      </div>
+                      <div class="ck-bldg-kpi num">
+                        <b>{{ b.rev }}</b>
+                        <span>入驻 {{ b.occ }}%</span>
+                      </div>
+                    </button>
+                  </div>
+                </section>
+              </template>
+
+              <!-- ==================== 左栏 · 模块 3：社会治理 ==================== -->
+              <template v-else-if="activeChapter === 3">
+                <section class="ck-block ck-tight-block">
+                  <div class="ck-ring-wrap ck-ring-compact">
+                    <div class="ck-ring-box-sm">
+                      <svg viewBox="0 0 88 88" width="80" height="80" aria-hidden="true">
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="rgba(160,160,160,0.16)" stroke-width="8" />
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="var(--ck-ok)" :stroke-dasharray="`${moduleData.governance.govArcs.a} ${RING_C}`" stroke-width="8" transform="rotate(-90 44 44)" />
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="var(--chart-2)" :stroke-dasharray="`${moduleData.governance.govArcs.b} ${RING_C}`" :stroke-dashoffset="-moduleData.governance.govArcs.a" stroke-width="8" transform="rotate(-90 44 44)" />
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="var(--ck-warn)" :stroke-dasharray="`${moduleData.governance.govArcs.c} ${RING_C}`" :stroke-dashoffset="-(moduleData.governance.govArcs.a + moduleData.governance.govArcs.b)" stroke-width="8" transform="rotate(-90 44 44)" />
+                      </svg>
+                      <div class="ck-ring-center">
+                        <strong class="num" style="font-size: 16px; color: var(--chart-2)">{{ stats.hotlineOnTime }}<small style="font-size: 9px">%</small></strong>
+                        <span style="font-size: 10px">24h按期</span>
+                      </div>
+                    </div>
+                    <div class="ck-legend-list" style="gap: 4px; font-size: 11.5px">
+                      <div><i style="background: var(--ck-ok)"></i><span>网格自办闭环</span><strong class="num">{{ stats.selfClosed }} 件</strong></div>
+                      <div><i style="background: var(--chart-2)"></i><span>12345 热线办结</span><strong class="num">{{ stats.hotline12345 }} 件</strong></div>
+                      <div><i style="background: var(--ck-warn)"></i><span>协同在办事项</span><strong class="num">{{ stats.openEvents.length }} 件</strong></div>
+                      <div class="ck-legend-foot"><span style="white-space: nowrap">均时 {{ stats.avgHours }} 小时</span><span style="white-space: nowrap">超时 {{ stats.overdueCnt }} 件</span></div>
+                    </div>
+                  </div>
+                  <div class="ck-quad-strip">
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--chart-2)" title="下钻 12345 热线督办明细" @click="openDrill('hotline')"><span>12345热线</span><strong class="num">{{ stats.hotline12345 }}</strong></button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--ck-ok)" title="下钻网格员自办闭环与抄送明细" @click="openDrill('selfClosed')"><span>自办闭环</span><strong class="num">{{ stats.selfClosed }}</strong></button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--primary)" title="下钻专职网格员花名册" @click="openDrill('gridStaff')"><span>专职网格</span><strong class="num">{{ stats.gridStaff }}<small>人</small></strong></button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--chart-5)" title="下钻网格员责任分工" @click="openDrill('gridStaff')"><span>责任网格</span><strong class="num">{{ stats.grids }}<small>格</small></strong></button>
+                  </div>
+                </section>
+
+                <section class="ck-block ck-tight-block ck-chapter-block">
+                  <div class="ck-block-head">
+                    <span class="ck-block-label">17+1 社区 12345 热线按期率</span>
+                    <button type="button" class="ck-mini-link" @click="openDrill('hotline')">热线台账 ›</button>
+                  </div>
+                  <div ref="rankListEl" class="ck-rank-list ck-rank-fit">
+                    <button v-for="(r, rIdx) in rankRowsShown" :key="r.c.id" type="button" class="ck-rank-row" :class="{ 'is-scope': r.isScope, 'is-clipped': rIdx >= rankFit }" :tabindex="rIdx >= rankFit ? -1 : 0" @click="toggleCommunityLock(r.c.name)">
+                      <span class="ck-rank-no num">{{ r.rank }}</span>
+                      <span class="ck-rank-name">{{ shortName(r.c.name) }}</span>
+                      <span class="ck-cat-track"><i :style="{ width: r.pct + '%', background: r.color }"></i></span>
+                      <b class="num">{{ r.text }}</b>
+                    </button>
+                  </div>
+                </section>
+              </template>
+
+              <!-- ==================== 左栏 · 模块 4：安全生产 ==================== -->
+              <template v-else>
+                <section class="ck-block ck-tight-block">
+                  <div class="ck-ring-wrap ck-ring-compact">
+                    <div class="ck-ring-box-sm">
+                      <svg viewBox="0 0 88 88" width="80" height="80" aria-hidden="true">
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="rgba(160,160,160,0.16)" stroke-width="8" />
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="var(--ck-ok)" :stroke-dasharray="`${moduleData.safety.safetyArcs.a} ${RING_C}`" stroke-width="8" transform="rotate(-90 44 44)" />
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="var(--ck-warn)" :stroke-dasharray="`${moduleData.safety.safetyArcs.b} ${RING_C}`" :stroke-dashoffset="-moduleData.safety.safetyArcs.a" stroke-width="8" transform="rotate(-90 44 44)" />
+                        <circle cx="44" cy="44" r="35" fill="none" stroke="var(--ck-danger)" :stroke-dasharray="`${moduleData.safety.safetyArcs.c} ${RING_C}`" :stroke-dashoffset="-(moduleData.safety.safetyArcs.a + moduleData.safety.safetyArcs.b)" stroke-width="8" transform="rotate(-90 44 44)" />
+                      </svg>
+                      <div class="ck-ring-center">
+                        <strong class="num" style="font-size: 16px; color: var(--ck-ok)">{{ stats.fixRate }}<small style="font-size: 9px">%</small></strong>
+                        <span style="font-size: 10px">销号率</span>
+                      </div>
+                    </div>
+                    <div class="ck-legend-list" style="gap: 4px; font-size: 11.5px">
+                      <div><i style="background: var(--ck-ok)"></i><span>已整改销号</span><strong class="num">{{ stats.fixed }} 处</strong></div>
+                      <div><i style="background: var(--ck-warn)"></i><span>限期整改中</span><strong class="num">{{ stats.openHazards }} 处</strong></div>
+                      <div><i style="background: var(--ck-danger)"></i><span>街道督办社区</span><strong class="num">{{ stats.healthCounts.bad }} 个</strong></div>
+                      <div class="ck-legend-foot"><span style="white-space: nowrap">覆盖 {{ stats.avgCoverage }}%</span><span style="white-space: nowrap">销号 {{ stats.fixRate }}%</span></div>
+                    </div>
+                  </div>
+                  <div class="ck-quad-strip">
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--ck-warn)" title="下钻重点监管对象台账" @click="openDrill('hazards', '重点监管')"><span>重点监管</span><strong class="num">{{ stats.keyObj }}</strong></button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--primary)" title="下钻九小场所排查台账" @click="openDrill('hazards', '九小场所')"><span>九小场所</span><strong class="num">{{ stats.nineSmall }}</strong></button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--chart-2)" title="下钻安全排查明细" @click="openDrill('hazards')"><span>排查覆盖</span><strong class="num">{{ stats.avgCoverage }}<small>%</small></strong></button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--ck-danger)" title="下钻待销号隐患督办台账" @click="openDrill('hazards')"><span>待销隐患</span><strong class="num">{{ stats.openHazards }}<small>处</small></strong></button>
+                  </div>
+                </section>
+
+                <section class="ck-block ck-tight-block ck-chapter-block">
+                  <div class="ck-block-head">
+                    <span class="ck-block-label">17+1 社区待销号隐患排行</span>
+                    <button type="button" class="ck-mini-link" @click="openDrill('hazards')">隐患台账 ›</button>
+                  </div>
+                  <div ref="rankListEl" class="ck-rank-list ck-rank-fit">
+                    <button v-for="(r, rIdx) in rankRowsShown" :key="r.c.id" type="button" class="ck-rank-row" :class="{ 'is-scope': r.isScope, 'is-clipped': rIdx >= rankFit }" :tabindex="rIdx >= rankFit ? -1 : 0" @click="toggleCommunityLock(r.c.name)">
+                      <span class="ck-rank-no num">{{ r.rank }}</span>
+                      <span class="ck-rank-name">{{ shortName(r.c.name) }}</span>
+                      <span class="ck-cat-track"><i :style="{ width: r.pct + '%', background: r.color }"></i></span>
+                      <b class="num" :style="{ color: r.color }">{{ r.text }}</b>
+                    </button>
+                  </div>
+                </section>
+              </template>
             </div>
-          </section>
+            </Transition>
+          </div>
         </template>
         <!-- 日常调度态：左轨展示治理待办，巡防入口打开右轨名录 -->
         <template v-else>
@@ -2648,7 +3235,7 @@ onBeforeUnmount(() => {
               </svg>
             </span>
             <div class="ck-title-actions">
-              <span class="tag" :class="stageTagClass(selectedEvent)">{{ isOverdue(selectedEvent) ? '已超时' : selectedEvent.stage }}</span>
+              <span class="tag" :class="stageTagClass(selectedEvent)">{{ selectedEvent.handleMode === '自办闭环' ? '自办闭环' : (isOverdue(selectedEvent) ? '已超时' : selectedEvent.stage) }}</span>
               <button
                 type="button"
                 class="ck-mini-link"
@@ -2661,12 +3248,18 @@ onBeforeUnmount(() => {
           </div>
           <section class="ck-block ck-tight-block ck-ev-card">
             <strong class="ck-ev-title">{{ selectedEvent.title }}</strong>
-            <span class="ck-ev-meta">{{ selectedEvent.address || selectedEvent.community }}</span>
+            <span class="ck-ev-meta">
+              {{ selectedEvent.address || selectedEvent.community }}
+              <template v-if="selectedEvent.hotlineNo"> · {{ selectedEvent.hotlineNo }}</template>
+            </span>
             <div class="ck-ev-facts num">
-              <span>{{ selectedEvent.category }}</span>
+              <span>{{ selectedEvent.source === '12345热线' ? '12345热线' : (selectedEvent.handleMode || selectedEvent.category) }}</span>
               <span>责任人 {{ selectedEvent.owner || '待派单' }}</span>
               <span :class="{ 'is-bad': isOverdue(selectedEvent) }">已耗 {{ fmtHours(selectedEvent.elapsedHours) }}/{{ selectedEvent.deadlineHours }} 小时</span>
             </div>
+            <span v-if="selectedEvent.ccLeaders?.length" class="ck-ev-meta" style="color: var(--ck-brand)">
+              抄送知晓：{{ selectedEvent.ccLeaders.map((l) => l.split('（')[0]).join('、') }}
+            </span>
             <p class="ck-ev-desc">{{ selectedEvent.description }}</p>
             <EvidencePhoto
               :src="selectedEvent.beforePhoto"
@@ -2714,7 +3307,7 @@ onBeforeUnmount(() => {
               <button type="button" class="ck-btn" :disabled="selectedEvent.reminded || selectedEvent.stage === '已办结'" @click="remindEvent(selectedEvent)">
                 <Bell :size="12" /> {{ selectedEvent.reminded ? '已督办' : '督办' }}
               </button>
-              <button type="button" class="ck-btn primary" @click="router.push('/grid')">
+              <button type="button" class="ck-btn primary" @click="safePush({ path: '/grid', query: { tab: 'triage', eventId: selectedEvent.id } }, '网格事件办理中心')">
                 研判台 <ChevronRight :size="12" />
               </button>
             </div>
@@ -2745,7 +3338,13 @@ onBeforeUnmount(() => {
             <span class="ck-title-plaque">
               <span class="ck-title-plaque-body">
                 <i class="ck-title-emblem" aria-hidden="true"></i>
-                <span class="ck-title-text">治理事件全闭环</span>
+                <span class="ck-title-swap">
+                  <Transition name="ck-text-drop">
+                    <span :key="'RT-' + (viewMode === 'dispatch' ? 'd' : activeChapter)" class="ck-title-text">
+                      {{ viewMode === 'dispatch' ? '治理事件闭环' : ['全域运行效能', '党建阵地武装', '产业产值排行', '事件热线督办', '安全风险盯防'][activeChapter] }}
+                    </span>
+                  </Transition>
+                </span>
               </span>
               <svg class="ck-title-tail" width="20" height="27" viewBox="0 0 20 27" aria-hidden="true">
                 <path d="M 0,0 L 14,0 L 4,27 L 0,27 Z" fill="var(--ck-plaque-bg-end)" />
@@ -2756,242 +3355,386 @@ onBeforeUnmount(() => {
             <span class="live-dot-badge">实时联动</span>
           </div>
 
-          <!-- 板块 1：按期办结率弧形精工仪表 + 三态实时槽 -->
-          <section class="ck-block ck-tight-block">
-            <div class="ck-gauge-row">
-              <div class="ck-gauge-box">
-                <svg viewBox="0 0 84 48" width="84" height="48" aria-hidden="true">
-                  <defs>
-                    <linearGradient id="ckRateArcGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                      <stop offset="0%" stop-color="var(--primary)" />
-                      <stop offset="55%" stop-color="var(--chart-2)" />
-                      <stop offset="100%" stop-color="var(--ck-ok)" />
-                    </linearGradient>
-                  </defs>
-                  <!-- 精细外刻度虚线 -->
-                  <path
-                    d="M 4,41 A 38,38 0 0,1 80,41"
-                    fill="none"
-                    stroke="var(--ck-line)"
-                    stroke-width="1.2"
-                    stroke-dasharray="2 3.5"
-                  />
-                  <!-- 半圆底轨 -->
-                  <path
-                    d="M 7,41 A 35,35 0 0,1 77,41"
-                    fill="none"
-                    stroke="rgba(160, 160, 160, 0.16)"
-                    stroke-width="6"
-                    stroke-linecap="round"
-                  />
-                  <!-- 渐变弧线进度 -->
-                  <path
-                    d="M 7,41 A 35,35 0 0,1 77,41"
-                    fill="none"
-                    stroke="url(#ckRateArcGrad)"
-                    stroke-width="6"
-                    stroke-linecap="round"
-                    :stroke-dasharray="`${rateGaugeDash} ${GAUGE_ARC}`"
-                  />
-                </svg>
-                <div class="ck-gauge-val">
-                  <strong class="num">{{ stats.rateExact === '—' ? '—' : shownNum(tw.rate, 1) }}<small v-if="stats.rateExact !== '—'">%</small></strong>
-                </div>
-              </div>
-              <div class="ck-gauge-meta">
-                <span class="ck-gauge-title">按期办结率</span>
-                <span class="ck-block-note num">已结 {{ stats.doneCnt }}/{{ stats.events.length }} 件</span>
-                <span class="ck-block-note num">平均处置 {{ stats.avgHours }} 小时</span>
-              </div>
-            </div>
-            <div class="ck-stat-trio">
-              <button type="button" class="ck-stat-cell ck-stat-sm" style="--cell-tone: var(--ck-danger)" @click="router.push('/grid')">
-                <strong class="num">{{ stats.acceptDispatch }}</strong>
-                <span>受理派单</span>
-              </button>
-              <button type="button" class="ck-stat-cell ck-stat-sm" style="--cell-tone: var(--ck-warn)" @click="router.push('/grid')">
-                <strong class="num">{{ stats.handleReview }}</strong>
-                <span>办理复核</span>
-              </button>
-              <button type="button" class="ck-stat-cell ck-stat-sm" style="--cell-tone: var(--ck-ok)" @click="router.push('/grid')">
-                <strong class="num">{{ stats.doneCnt }}</strong>
-                <span>已办结</span>
-              </button>
-            </div>
-            <!-- 近 7 日受理 / 办结微趋势曲线 -->
-            <div class="ck-trend-box" @mouseleave="hoveredTrendIdx = -1">
-              <div class="ck-trend-head">
-                <span>近 7 日闭环趋势</span>
-                <span v-if="hoveredTrendIdx >= 0 && trendChart.pts[hoveredTrendIdx]" class="ck-trend-readout num">
-                  {{ trendChart.pts[hoveredTrendIdx].label }} · 受理 {{ trendChart.pts[hoveredTrendIdx].intake }} / 办结 {{ trendChart.pts[hoveredTrendIdx].closed }}
-                </span>
-                <span v-else class="ck-trend-legend">
-                  <i><b style="background: var(--primary)"></b>受理</i>
-                  <i><b style="background: var(--ck-ok)"></b>办结</i>
-                </span>
-              </div>
-              <svg
-                class="ck-trend-svg"
-                :viewBox="`0 0 ${trendChart.width} ${trendChart.height}`"
-                preserveAspectRatio="none"
-                aria-label="近七日受理与办结趋势"
-              >
-                <defs>
-                  <linearGradient id="ckTrendInFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="var(--primary)" stop-opacity="0.22" />
-                    <stop offset="100%" stop-color="var(--primary)" stop-opacity="0.01" />
-                  </linearGradient>
-                  <linearGradient id="ckTrendClFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="var(--ck-ok)" stop-opacity="0.24" />
-                    <stop offset="100%" stop-color="var(--ck-ok)" stop-opacity="0.01" />
-                  </linearGradient>
-                </defs>
-                <path v-if="trendChart.intakeArea" :d="trendChart.intakeArea" fill="url(#ckTrendInFill)" />
-                <path v-if="trendChart.closedArea" :d="trendChart.closedArea" fill="url(#ckTrendClFill)" />
-                <path v-if="trendChart.intakePath" :d="trendChart.intakePath" fill="none" stroke="var(--primary)" stroke-width="1.5" stroke-linecap="round" />
-                <path v-if="trendChart.closedPath" :d="trendChart.closedPath" fill="none" stroke="var(--ck-ok)" stroke-width="1.5" stroke-linecap="round" />
-                <line
-                  v-if="hoveredTrendIdx >= 0 && trendChart.pts[hoveredTrendIdx]"
-                  :x1="trendChart.pts[hoveredTrendIdx].x"
-                  :x2="trendChart.pts[hoveredTrendIdx].x"
-                  y1="3"
-                  :y2="trendChart.height - 4"
-                  stroke="var(--ck-border)"
-                  stroke-dasharray="2 2"
-                  stroke-width="1"
-                />
-                <g v-for="(pt, pIdx) in trendChart.pts" :key="pt.iso">
-                  <circle
-                    v-if="hoveredTrendIdx === pIdx"
-                    :cx="pt.x" :cy="pt.yIn" r="2.8" fill="var(--primary)"
-                  />
-                  <circle
-                    v-if="hoveredTrendIdx === pIdx"
-                    :cx="pt.x" :cy="pt.yCl" r="2.8" fill="var(--ck-ok)"
-                  />
-                  <rect
-                    :x="pt.x - 16"
-                    y="0"
-                    width="32"
-                    :height="trendChart.height"
-                    fill="transparent"
-                    style="cursor: crosshair"
-                    @mouseenter="hoveredTrendIdx = pIdx"
-                  />
-                </g>
-              </svg>
-            </div>
-          </section>
+          <div class="ck-rail-swap-viewport" :class="{ 'is-swapping': chapterSwapping }">
+            <i
+              v-if="chapterSwapping"
+              :key="'RB-' + chapterSwapSeq"
+              class="ck-swap-band"
+              aria-hidden="true"
+            ></i>
+            <Transition name="ck-curtain">
+              <div :key="'R-' + (viewMode === 'dispatch' ? 'd' : activeChapter)" class="ck-rail-swap-body">
+              <!-- ==================== 右栏 · 模块 1：党的建设（含数字武装） ==================== -->
+              <template v-if="viewMode === 'report' && activeChapter === 1">
+                <section class="ck-block ck-tight-block">
+                  <div class="ck-gauge-row">
+                    <div class="ck-gauge-box">
+                      <svg viewBox="0 0 84 48" width="84" height="48" aria-hidden="true">
+                        <path d="M 4,41 A 38,38 0 0,1 80,41" fill="none" stroke="var(--ck-line)" stroke-width="1.2" stroke-dasharray="2 3.5" />
+                        <path d="M 7,41 A 35,35 0 0,1 77,41" fill="none" stroke="rgba(160, 160, 160, 0.16)" stroke-width="6" stroke-linecap="round" />
+                        <path d="M 7,41 A 35,35 0 0,1 77,41" fill="none" stroke="var(--primary)" stroke-width="6" stroke-linecap="round" :stroke-dasharray="`${moduleData.party.partyGaugeDash} ${GAUGE_ARC}`" />
+                      </svg>
+                      <div class="ck-gauge-val"><strong class="num">98.6<small>%</small></strong></div>
+                    </div>
+                    <div class="ck-gauge-meta">
+                      <span class="ck-gauge-title">组织生活达标率</span>
+                      <span class="ck-block-note num">红色物业覆盖 94.2%</span>
+                      <span class="ck-block-note num">党员双报到率 96.8%</span>
+                    </div>
+                  </div>
+                  <div class="ck-stat-trio">
+                    <button type="button" class="ck-stat-cell ck-stat-sm" style="--cell-tone: var(--primary)" @click="openDrill('party')">
+                      <strong class="num">{{ stats.branches }}</strong>
+                      <span>基层支部</span>
+                    </button>
+                    <button type="button" class="ck-stat-cell ck-stat-sm" style="--cell-tone: var(--chart-4)" @click="openDrill('coBuild')">
+                      <strong class="num">{{ stats.coBuild }}</strong>
+                      <span>共驻共建</span>
+                    </button>
+                    <button type="button" class="ck-stat-cell ck-stat-sm" style="--cell-tone: var(--ck-ok)" @click="openDrill('committees')">
+                      <strong class="num">{{ stats.committees }}</strong>
+                      <span>社区两委</span>
+                    </button>
+                  </div>
+                </section>
 
-          <!-- 板块 2：四类事件构成分布（点击可筛选下方列表） -->
-          <section class="ck-block ck-tight-block">
-            <div class="ck-block-head">
-              <span class="ck-block-label">事件四类构成</span>
-              <button v-if="activeCategoryFilter" type="button" class="ck-mini-link" @click="activeCategoryFilter = ''">清除筛选</button>
-              <span v-else class="ck-block-note num">共 {{ stats.events.length }} 件</span>
-            </div>
-            <div class="ck-cat-list" style="gap: 5px">
-              <button
-                v-for="cat in stats.categoryStats"
-                :key="cat.name"
-                type="button"
-                class="ck-cat-row ck-cat-btn"
-                :class="{ active: activeCategoryFilter === cat.name }"
-                :style="{ '--cat-tone': cat.color }"
-                @click="toggleCategoryFilter(cat.name)"
-              >
-                <span class="ck-cat-name"><i :style="{ background: cat.color }"></i>{{ cat.name }}</span>
-                <span class="ck-cat-track"><i :style="{ width: (cat.count ? Math.max(cat.pct, 8) : 0) + '%', background: cat.color }"></i></span>
-                <b class="num" :style="cat.count ? { color: cat.color } : null">{{ cat.count }}</b>
-              </button>
-            </div>
-          </section>
+                <!-- 党管武装 · 数字武装核心战备底数（归入党的建设模块） -->
+                <section class="ck-block ck-tight-block">
+                  <div class="ck-block-head">
+                    <span class="ck-block-label">党管武装 · 数字武装</span>
+                    <button type="button" class="ck-mini-link" @click="router.push('/armed-forces')">武装专题 ›</button>
+                  </div>
+                  <div class="ck-quad-strip">
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--primary)" title="点击下钻基干民兵花名册" @click="openDrill('militia')">
+                      <span>基干民兵</span>
+                      <strong class="num">{{ stats.armed.militia }}</strong>
+                    </button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--chart-2)" title="进入征兵工作专题" @click="router.push('/armed-forces')">
+                      <span>兵役登记</span>
+                      <strong class="num">{{ stats.armed.recruitReg }}</strong>
+                    </button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--chart-3)" title="进入退役军人服务建档" @click="router.push('/armed-forces')">
+                      <span>退役军人</span>
+                      <strong class="num">{{ stats.armed.veterans.toLocaleString() }}</strong>
+                    </button>
+                    <button type="button" class="ck-quad-cell" style="--cell-tone: var(--chart-5)" title="进入国防教育专题" @click="router.push('/armed-forces')">
+                      <span>国防宣教</span>
+                      <strong class="num">{{ stats.armed.eduCount }}<small>场</small></strong>
+                    </button>
+                  </div>
+                </section>
 
-          <!-- 板块 3：实时急难愁盼与最新闭环流（自然高度不强撑，使下方警网联勤自然上浮对齐左栏） -->
-          <section class="ck-block ck-tight-block ck-fill-block">
-            <button type="button" class="ck-block-head" @click="router.push('/grid')">
-              <span class="ck-block-label">{{ activeCategoryFilter ? `${activeCategoryFilter}事项` : '近期治理事项' }}</span>
-              <span class="ck-mini-link num">研判台 ›</span>
-            </button>
-            <TransitionGroup ref="liveListEl" tag="div" name="ck-list" class="ck-live-list ck-live-compact ck-fit-list">
-              <button
-                v-for="(e, eIdx) in filteredStreamEvents"
-                :key="e.id"
-                type="button"
-                class="ck-live-item"
-                :title="`${e.title}（${e.community} · ${e.category} · ${isOverdue(e) ? '已超时' : e.stage}）`"
-                :class="{ 'is-selected': selectedEvent?.id === e.id, 'is-fresh': freshIds.has(e.id), 'is-clipped': eIdx >= liveFit }"
-                :tabindex="eIdx >= liveFit ? -1 : 0"
-                @click="handleSelectEvent(e)"
-              >
-                <span class="ck-live-dot" :style="{ background: stageDotColor(e) }"></span>
-                <div class="ck-live-body">
-                  <span class="ck-live-title">{{ e.title }}</span>
-                  <span class="ck-live-sub num">{{ e.community }} · {{ e.category }} · {{ String(e.createdAt).slice(5, 16) }}</span>
-                </div>
-                <span class="tag" :class="stageTagClass(e)">{{ isOverdue(e) ? '已超时' : e.stage }}</span>
-              </button>
-            </TransitionGroup>
-          </section>
+                <section class="ck-block ck-tight-block ck-fill-block">
+                  <div class="ck-block-head">
+                    <span class="ck-block-label">标杆荣誉与党建动态</span>
+                    <button type="button" class="ck-mini-link" @click="router.push('/data-hub')">党建园地 ›</button>
+                  </div>
+                  <div class="ck-honor-list">
+                    <button
+                      v-for="(h, idx) in moduleData.party.partyHonors.slice(0, 3)"
+                      :key="'h-' + idx"
+                      type="button"
+                      class="ck-honor-row"
+                      :title="`查看 ${h.commFull} 党建明细`"
+                      @click="openDrill('party', h.commFull)"
+                    >
+                      <span class="ck-honor-comm">{{ h.community }}</span>
+                      <span class="ck-honor-title">{{ h.title }}</span>
+                    </button>
+                  </div>
+                  <div class="ck-police-list" style="margin-top: 6px">
+                    <button
+                      v-for="(act, idx) in moduleData.party.partyRecent.slice(0, 2)"
+                      :key="'a-' + idx"
+                      type="button"
+                      class="ck-police-item ck-police-btn"
+                      @click="act.tag === '党管武装' ? router.push('/armed-forces') : openDrill('party', act.commFull)"
+                    >
+                      <div class="ck-police-top">
+                        <span class="ck-police-type">{{ act.tag }}</span>
+                        <span>{{ act.comm }}社区 · {{ act.time }}</span>
+                      </div>
+                      <p>{{ act.title }}</p>
+                    </button>
+                  </div>
+                </section>
+              </template>
 
-          <!-- 板块 4：警网联勤快报 / 数字武装战备底数 双切微看板 -->
-          <section class="ck-block ck-tight-block">
-            <div class="ck-block-head">
-              <div class="ck-sub-tabs">
-                <button type="button" :class="{ active: rightFootTab === 'police' }" @click="rightFootTab = 'police'">警网联勤</button>
-                <button type="button" :class="{ active: rightFootTab === 'armed' }" @click="rightFootTab = 'armed'">数字武装</button>
-              </div>
-              <button
-                type="button"
-                class="ck-mini-link"
-                @click="router.push(rightFootTab === 'police' ? '/data-hub' : '/armed-forces')"
-              >
-                详情 ›
-              </button>
-            </div>
+              <!-- ==================== 右栏 · 模块 2：经济发展 ==================== -->
+              <template v-else-if="viewMode === 'report' && activeChapter === 2">
+                <section class="ck-block ck-tight-block">
+                  <div class="ck-gauge-row">
+                    <div class="ck-gauge-box">
+                      <svg viewBox="0 0 84 48" width="84" height="48" aria-hidden="true">
+                        <path d="M 4,41 A 38,38 0 0,1 80,41" fill="none" stroke="var(--ck-line)" stroke-width="1.2" stroke-dasharray="2 3.5" />
+                        <path d="M 7,41 A 35,35 0 0,1 77,41" fill="none" stroke="rgba(160, 160, 160, 0.16)" stroke-width="6" stroke-linecap="round" />
+                        <path d="M 7,41 A 35,35 0 0,1 77,41" fill="none" stroke="var(--chart-4)" stroke-width="6" stroke-linecap="round" :stroke-dasharray="`${moduleData.economy.econGaugeDash} ${GAUGE_ARC}`" />
+                      </svg>
+                      <div class="ck-gauge-val"><strong class="num">{{ stats.avgOccupancy }}<small>%</small></strong></div>
+                    </div>
+                    <div class="ck-gauge-meta">
+                      <span class="ck-gauge-title">重点楼宇平均入驻率</span>
+                      <span class="ck-block-note num">畅和产业社区 91.6% 领跑</span>
+                      <span class="ck-block-note num">规上产值同比 +{{ stats.avgGrowth }}%</span>
+                    </div>
+                  </div>
+                  <div class="ck-cat-list" style="gap: 4px">
+                    <button
+                      v-for="ind in moduleData.economy.industries"
+                      :key="ind.name"
+                      type="button"
+                      class="ck-cat-row ck-cat-btn"
+                      :style="{ '--cat-tone': ind.color }"
+                      :title="`点击下钻 ${ind.name} 企业明细`"
+                      @click="openDrill('economy', ind.name)"
+                    >
+                      <span class="ck-cat-name"><i :style="{ background: ind.color }"></i>{{ ind.name }}</span>
+                      <span class="ck-cat-track"><i :style="{ width: ind.pct + '%', background: ind.color }"></i></span>
+                      <b class="num" :style="{ color: ind.color }">{{ ind.val }}</b>
+                    </button>
+                  </div>
+                </section>
 
-            <div v-if="rightFootTab === 'police'" class="ck-police-list">
-              <div v-for="pa in stats.policeList.slice(0, 2)" :key="pa.id" class="ck-police-item">
-                <div class="ck-police-top">
-                  <span class="ck-police-type">{{ pa.type }}</span>
-                  <span>{{ pa.community }} · {{ pa.time.slice(5) }}</span>
-                  <b class="ck-police-st">{{ pa.status }}</b>
-                </div>
-                <p>{{ pa.summary }}</p>
-              </div>
-              <div v-if="!stats.policeList.length" class="ck-empty-card">
-                <span class="ck-empty-badge">平安稳定</span>
-                <div class="ck-empty-body">
-                  <strong>{{ scope }}今日零警情联勤通报</strong>
-                  <span>辖区网格与派出所联勤巡防正常开展中</span>
-                </div>
-              </div>
-            </div>
+                <section class="ck-block ck-tight-block ck-chapter-block">
+                  <div class="ck-block-head">
+                    <span class="ck-block-label">17+1 社区规上产值排行</span>
+                    <button type="button" class="ck-mini-link" @click="openDrill('economy')">企业明细 ›</button>
+                  </div>
+                  <div ref="rankListEl" class="ck-rank-list ck-rank-fit">
+                    <button v-for="(r, rIdx) in rankRowsShown" :key="r.c.id" type="button" class="ck-rank-row" :class="{ 'is-scope': r.isScope, 'is-clipped': rIdx >= rankFit }" :tabindex="rIdx >= rankFit ? -1 : 0" @click="toggleCommunityLock(r.c.name)">
+                      <span class="ck-rank-no num">{{ r.rank }}</span>
+                      <span class="ck-rank-name">{{ shortName(r.c.name) }}</span>
+                      <span class="ck-cat-track"><i :style="{ width: r.pct + '%', background: r.color }"></i></span>
+                      <b class="num">{{ r.text }}</b>
+                    </button>
+                  </div>
+                </section>
+              </template>
 
-            <div v-else class="ck-quad-strip">
-              <button type="button" class="ck-quad-cell" style="--cell-tone: var(--primary)" @click="router.push('/armed-forces')">
-                <span>基干民兵</span>
-                <strong class="num">{{ stats.armed.militia }}</strong>
-              </button>
-              <button type="button" class="ck-quad-cell" style="--cell-tone: var(--chart-2)" @click="router.push('/armed-forces')">
-                <span>兵役登记</span>
-                <strong class="num">{{ stats.armed.recruitReg }}</strong>
-              </button>
-              <button type="button" class="ck-quad-cell" style="--cell-tone: var(--chart-3)" title="全街道在册退役军人服务建档总数" @click="router.push('/armed-forces')">
-                <span>退役军人</span>
-                <strong class="num">{{ stats.armed.veterans.toLocaleString() }}</strong>
-              </button>
-              <button type="button" class="ck-quad-cell" style="--cell-tone: var(--chart-5)" @click="router.push('/armed-forces')">
-                <span>国防宣教</span>
-                <strong class="num">{{ stats.armed.eduCount }}场</strong>
-              </button>
+              <!-- ==================== 右栏 · 模块 4：安全生产 ==================== -->
+              <template v-else-if="viewMode === 'report' && activeChapter === 4">
+                <section class="ck-block ck-tight-block">
+                  <div class="ck-gauge-row">
+                    <div class="ck-gauge-box">
+                      <svg viewBox="0 0 84 48" width="84" height="48" aria-hidden="true">
+                        <path d="M 4,41 A 38,38 0 0,1 80,41" fill="none" stroke="var(--ck-line)" stroke-width="1.2" stroke-dasharray="2 3.5" />
+                        <path d="M 7,41 A 35,35 0 0,1 77,41" fill="none" stroke="rgba(160, 160, 160, 0.16)" stroke-width="6" stroke-linecap="round" />
+                        <path d="M 7,41 A 35,35 0 0,1 77,41" fill="none" stroke="var(--ck-warn)" stroke-width="6" stroke-linecap="round" :stroke-dasharray="`${moduleData.safety.safetyGaugeDash} ${GAUGE_ARC}`" />
+                      </svg>
+                      <div class="ck-gauge-val"><strong class="num">{{ stats.avgCoverage }}<small>%</small></strong></div>
+                    </div>
+                    <div class="ck-gauge-meta">
+                      <span class="ck-gauge-title">安全检查覆盖率</span>
+                      <span class="ck-block-note num">整改销号率 {{ stats.fixRate }}%</span>
+                      <span class="ck-block-note num">九小场所 {{ stats.nineSmall.toLocaleString() }} 家</span>
+                    </div>
+                  </div>
+                  <div class="ck-stat-trio">
+                    <button type="button" class="ck-stat-cell ck-stat-sm" style="--cell-tone: var(--chart-2)" @click="openDrill('hazards', '监管企业')">
+                      <strong class="num">{{ stats.regEnt }}</strong>
+                      <span>监管企业</span>
+                    </button>
+                    <button type="button" class="ck-stat-cell ck-stat-sm" style="--cell-tone: var(--ck-ok)" @click="openDrill('hazards', '已销号')">
+                      <strong class="num">{{ stats.fixed }}</strong>
+                      <span>已销号</span>
+                    </button>
+                    <button type="button" class="ck-stat-cell ck-stat-sm" style="--cell-tone: var(--ck-danger)" @click="openDrill('hazards')">
+                      <strong class="num">{{ stats.openHazards }}</strong>
+                      <span>待整改</span>
+                    </button>
+                  </div>
+                </section>
+
+                <section class="ck-block ck-tight-block">
+                  <div class="ck-block-head">
+                    <span class="ck-block-label">五类安全隐患构成</span>
+                    <button type="button" class="ck-mini-link" @click="openDrill('hazards')">隐患台账 ›</button>
+                  </div>
+                  <div class="ck-cat-list" style="gap: 4px">
+                    <button
+                      v-for="hz in moduleData.safety.hazardTypes"
+                      :key="hz.name"
+                      type="button"
+                      class="ck-cat-row ck-cat-btn"
+                      :style="{ '--cat-tone': hz.color }"
+                      :title="`点击查看 ${hz.name} 隐患明细`"
+                      @click="openDrill('hazards', hz.name)"
+                    >
+                      <span class="ck-cat-name"><i :style="{ background: hz.color }"></i>{{ hz.name }}</span>
+                      <span class="ck-cat-track"><i :style="{ width: Math.max(hz.pct, 10) + '%', background: hz.color }"></i></span>
+                      <b class="num" :style="{ color: hz.color }">{{ hz.count }}处</b>
+                    </button>
+                  </div>
+                </section>
+
+                <section class="ck-block ck-tight-block ck-fill-block">
+                  <div class="ck-block-head">
+                    <span class="ck-block-label">重点属地场所盯防</span>
+                    <button type="button" class="ck-mini-link" @click="openDrill('watchSite')">全部台账 ›</button>
+                  </div>
+                  <div class="ck-watch-list">
+                    <button
+                      v-for="w in moduleData.safety.watchSites"
+                      :key="w.name"
+                      type="button"
+                      class="ck-watch-item"
+                      :title="`点击查看 ${w.name} 安全检查明细`"
+                      @click="openDrill('watchSite', w.name)"
+                    >
+                      <div class="ck-watch-top">
+                        <strong>{{ w.name }}</strong>
+                        <span class="tag" :class="w.tone === 'bad' ? 'st-bad' : w.tone === 'warn' ? 'st-warn' : 'st-ok'">{{ w.status }}</span>
+                      </div>
+                      <small>{{ w.tag }} · {{ w.note }}</small>
+                    </button>
+                  </div>
+                </section>
+              </template>
+
+              <!-- ==================== 右栏 · 模块 0（全域总览）与 模块 3（社会治理） ==================== -->
+              <template v-else>
+                <section class="ck-block ck-tight-block">
+                  <div class="ck-gauge-row">
+                    <div class="ck-gauge-box">
+                      <svg viewBox="0 0 84 48" width="84" height="48" aria-hidden="true">
+                        <defs>
+                          <linearGradient id="ckRateArcGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                            <stop offset="0%" stop-color="var(--primary)" />
+                            <stop offset="55%" stop-color="var(--chart-2)" />
+                            <stop offset="100%" stop-color="var(--ck-ok)" />
+                          </linearGradient>
+                        </defs>
+                        <path d="M 4,41 A 38,38 0 0,1 80,41" fill="none" stroke="var(--ck-line)" stroke-width="1.2" stroke-dasharray="2 3.5" />
+                        <path d="M 7,41 A 35,35 0 0,1 77,41" fill="none" stroke="rgba(160, 160, 160, 0.16)" stroke-width="6" stroke-linecap="round" />
+                        <path d="M 7,41 A 35,35 0 0,1 77,41" fill="none" stroke="url(#ckRateArcGrad)" stroke-width="6" stroke-linecap="round" :stroke-dasharray="`${rateGaugeDash} ${GAUGE_ARC}`" />
+                      </svg>
+                      <div class="ck-gauge-val">
+                        <strong class="num">{{ stats.rateExact === '—' ? '—' : shownNum(tw.rate, 1) }}<small v-if="stats.rateExact !== '—'">%</small></strong>
+                      </div>
+                    </div>
+                    <div class="ck-gauge-meta">
+                      <span class="ck-gauge-title">{{ activeChapter === 3 ? '治理与热线办结率' : '全域事项办结率' }}</span>
+                      <span class="ck-block-note num">已结 {{ stats.doneCnt }}/{{ stats.events.length }} 件</span>
+                      <span class="ck-block-note num">平均处置 {{ stats.avgHours }} 小时</span>
+                    </div>
+                  </div>
+                  <div class="ck-stat-trio">
+                    <button type="button" class="ck-stat-cell ck-stat-sm" style="--cell-tone: var(--ck-danger)" @click="safePush('/grid', '网格事件办理中心')">
+                      <strong class="num">{{ stats.acceptDispatch }}</strong>
+                      <span>受理派单</span>
+                    </button>
+                    <button type="button" class="ck-stat-cell ck-stat-sm" style="--cell-tone: var(--ck-warn)" @click="safePush('/grid', '网格事件办理中心')">
+                      <strong class="num">{{ stats.handleReview }}</strong>
+                      <span>办理复核</span>
+                    </button>
+                    <button type="button" class="ck-stat-cell ck-stat-sm" style="--cell-tone: var(--ck-ok)" @click="safePush('/grid', '网格事件办理中心')">
+                      <strong class="num">{{ stats.doneCnt }}</strong>
+                      <span>已办结</span>
+                    </button>
+                  </div>
+                  <div class="ck-trend-box" @mouseleave="hoveredTrendIdx = -1">
+                    <div class="ck-trend-head">
+                      <span>近 7 日闭环趋势</span>
+                      <span v-if="hoveredTrendIdx >= 0 && trendChart.pts[hoveredTrendIdx]" class="ck-trend-readout num">
+                        {{ trendChart.pts[hoveredTrendIdx].label }} · 受理 {{ trendChart.pts[hoveredTrendIdx].intake }} / 办结 {{ trendChart.pts[hoveredTrendIdx].closed }}
+                      </span>
+                      <span v-else class="ck-trend-legend">
+                        <i><b style="background: var(--primary)"></b>受理</i>
+                        <i><b style="background: var(--ck-ok)"></b>办结</i>
+                      </span>
+                    </div>
+                    <svg class="ck-trend-svg" :viewBox="`0 0 ${trendChart.width} ${trendChart.height}`" preserveAspectRatio="none" aria-label="近七日受理与办结趋势">
+                      <defs>
+                        <linearGradient id="ckTrendInFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--primary)" stop-opacity="0.22" /><stop offset="100%" stop-color="var(--primary)" stop-opacity="0.01" /></linearGradient>
+                        <linearGradient id="ckTrendClFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--ck-ok)" stop-opacity="0.24" /><stop offset="100%" stop-color="var(--ck-ok)" stop-opacity="0.01" /></linearGradient>
+                      </defs>
+                      <path v-if="trendChart.intakeArea" :d="trendChart.intakeArea" fill="url(#ckTrendInFill)" />
+                      <path v-if="trendChart.closedArea" :d="trendChart.closedArea" fill="url(#ckTrendClFill)" />
+                      <path v-if="trendChart.intakePath" :d="trendChart.intakePath" fill="none" stroke="var(--primary)" stroke-width="1.5" stroke-linecap="round" />
+                      <path v-if="trendChart.closedPath" :d="trendChart.closedPath" fill="none" stroke="var(--ck-ok)" stroke-width="1.5" stroke-linecap="round" />
+                      <line v-if="hoveredTrendIdx >= 0 && trendChart.pts[hoveredTrendIdx]" :x1="trendChart.pts[hoveredTrendIdx].x" :x2="trendChart.pts[hoveredTrendIdx].x" y1="3" :y2="trendChart.height - 4" stroke="var(--ck-border)" stroke-dasharray="2 2" stroke-width="1" />
+                      <g v-for="(pt, pIdx) in trendChart.pts" :key="pt.iso">
+                        <circle v-if="hoveredTrendIdx === pIdx" :cx="pt.x" :cy="pt.yIn" r="2.8" fill="var(--primary)" />
+                        <circle v-if="hoveredTrendIdx === pIdx" :cx="pt.x" :cy="pt.yCl" r="2.8" fill="var(--ck-ok)" />
+                        <rect :x="pt.x - 16" y="0" width="32" :height="trendChart.height" fill="transparent" style="cursor: crosshair" @mouseenter="hoveredTrendIdx = pIdx" />
+                      </g>
+                    </svg>
+                  </div>
+                </section>
+
+                <!-- 社会治理专属：事件四类构成分布 -->
+                <section v-if="activeChapter === 3 || viewMode === 'dispatch'" class="ck-block ck-tight-block">
+                  <div class="ck-block-head">
+                    <span class="ck-block-label">事件四类构成</span>
+                    <button v-if="activeCategoryFilter" type="button" class="ck-mini-link" @click="activeCategoryFilter = ''">清除筛选</button>
+                    <span v-else class="ck-block-note num">共 {{ stats.events.length }} 件</span>
+                  </div>
+                  <div class="ck-cat-list" style="gap: 4px">
+                    <button v-for="cat in stats.categoryStats" :key="cat.name" type="button" class="ck-cat-row ck-cat-btn" :class="{ active: activeCategoryFilter === cat.name }" :style="{ '--cat-tone': cat.color }" @click="toggleCategoryFilter(cat.name)">
+                      <span class="ck-cat-name"><i :style="{ background: cat.color }"></i>{{ cat.name }}</span>
+                      <span class="ck-cat-track"><i :style="{ width: (cat.count ? Math.max(cat.pct, 8) : 0) + '%', background: cat.color }"></i></span>
+                      <b class="num" :style="cat.count ? { color: cat.color } : null">{{ cat.count }}件</b>
+                    </button>
+                  </div>
+                </section>
+
+                <!-- 近期治理事项与 12345 督办流 -->
+                <section class="ck-block ck-tight-block ck-fill-block">
+                  <button type="button" class="ck-block-head" @click="safePush('/grid', '网格事件办理中心')">
+                    <span class="ck-block-label">{{ activeCategoryFilter ? `${activeCategoryFilter}事项` : (activeChapter === 3 ? '12345 热线与治理督办' : '近期重点动态') }}</span>
+                    <span class="ck-mini-link num">研判台 ›</span>
+                  </button>
+                  <TransitionGroup ref="liveListEl" tag="div" name="ck-list" class="ck-live-list ck-live-compact ck-fit-list">
+                    <button
+                      v-for="(e, eIdx) in filteredStreamEvents"
+                      :key="e.id"
+                      type="button"
+                      class="ck-live-item"
+                      :title="`${e.title}（${e.community} · ${e.category} · ${isOverdue(e) ? '已超时' : e.stage}）`"
+                      :class="{ 'is-selected': selectedEvent?.id === e.id, 'is-fresh': freshIds.has(e.id), 'is-clipped': eIdx >= liveFit }"
+                      :tabindex="eIdx >= liveFit ? -1 : 0"
+                      @click="handleSelectEvent(e)"
+                    >
+                      <span class="ck-live-dot" :style="{ background: stageDotColor(e) }"></span>
+                      <div class="ck-live-body">
+                        <span class="ck-live-title">{{ e.title }}</span>
+                        <span class="ck-live-sub num">
+                          <em v-if="e.source === '12345热线'" class="ck-src-chip is-hotline">12345</em>
+                          <em v-else-if="e.handleMode === '自办闭环'" class="ck-src-chip is-self">自办闭环</em>
+                          {{ e.community }} · {{ e.category }} · {{ String(e.createdAt).slice(5, 16) }}
+                        </span>
+                      </div>
+                      <span class="tag" :class="stageTagClass(e)">{{ e.handleMode === '自办闭环' ? '自办闭环' : (isOverdue(e) ? '已超时' : e.stage) }}</span>
+                    </button>
+                  </TransitionGroup>
+                </section>
+
+                <!-- 全域总览底部：警网联勤快报（数字武装已按要求归入「党的建设」模块） -->
+                <section v-if="activeChapter === 0" class="ck-block ck-tight-block">
+                  <div class="ck-block-head">
+                    <span class="ck-block-label">警网联勤快报</span>
+                    <button type="button" class="ck-mini-link" @click="router.push('/data-hub')">联勤详情 ›</button>
+                  </div>
+                  <div class="ck-police-list">
+                    <button v-for="pa in stats.policeList.slice(0, 2)" :key="pa.id" type="button" class="ck-police-item ck-police-btn" @click="router.push('/data-hub')">
+                      <div class="ck-police-top">
+                        <span class="ck-police-type">{{ pa.type }}</span>
+                        <span>{{ pa.community }} · {{ pa.time.slice(5) }}</span>
+                        <b class="ck-police-st">{{ pa.status }}</b>
+                      </div>
+                      <p>{{ pa.summary }}</p>
+                    </button>
+                  </div>
+                </section>
+              </template>
             </div>
-          </section>
+            </Transition>
+          </div>
         </template>
       </aside>
 
-      <!-- 底部悬浮条：14 社区实体浮坞（左主锚 + 右 14 等分社区格） -->
-      <section class="ck-collect-bar ck-14-strip" aria-label="长河街道14社区治理体感带">
+      <!-- 底部悬浮条：17+1 社区实体浮坞（左主锚 + 右 18 社区格，含第 18 个畅和产业社区） -->
+      <section class="ck-collect-bar ck-14-strip" aria-label="长河街道17+1社区治理体感带">
         <button
           type="button"
           class="ck-comm-mini is-all-anchor"
@@ -3000,7 +3743,7 @@ onBeforeUnmount(() => {
           @click="resetScopeToAll"
         >
           <span>全街道总览</span>
-          <strong class="num">{{ COMMUNITIES.length }} 个社区</strong>
+          <strong class="num">17+1 社区</strong>
         </button>
         <div class="c14-divider" aria-hidden="true"></div>
         <div class="c14-grid">
@@ -3009,15 +3752,20 @@ onBeforeUnmount(() => {
             :key="c.id"
             type="button"
             class="ck-comm-mini"
-            :class="['h-' + c.health, 'lv-' + commLevel(c), { active: scope === c.name, 'is-map-hover': mapHoverComm === c.name }]"
+            :class="activeSlice === 'overview'
+              ? ['lv-rt-' + commRealtime(c).key, { active: scope === c.name, 'is-map-hover': mapHoverComm === c.name, 'is-industrial': c.isIndustrial }]
+              : ['h-' + c.health, 'lv-' + commLevel(c), { active: scope === c.name, 'is-map-hover': mapHoverComm === c.name, 'is-industrial': c.isIndustrial }]"
             :style="{ '--comm-idx': cIdx }"
             :disabled="role.scope !== '全街道' && role.scope !== c.name"
+            :title="activeSlice === 'overview'
+              ? `${c.name} · ${commRealtime(c).label}（${commRealtime(c).reason}）`
+              : (c.isIndustrial ? `${c.name}（第18社区 · 重点商务楼宇社区）` : c.name)"
             @mouseenter="hoveredComm = c.name"
             @mouseleave="hoveredComm = ''"
             @click="toggleCommunityLock(c.name)"
           >
             <span class="c14-name">
-              <i class="c14-dot" :class="'d-' + commLevel(c)"></i>{{ shortName(c.name) }}
+              <i class="c14-dot" :class="commDotClass(c)"></i>{{ shortName(c.name) }}
             </span>
             <strong class="num">{{ commChipText(c) }}</strong>
           </button>
@@ -3838,11 +4586,11 @@ button.ck-mini-stat:hover {
 
 .ck-14-strip {
   display: grid;
-  grid-template-columns: 82px 1px minmax(0, 1fr);
+  grid-template-columns: 78px 1px minmax(0, 1fr);
   align-items: center;
-  gap: 8px;
-  height: 60px;
-  padding: 6px 10px;
+  gap: 6px;
+  height: 58px;
+  padding: 5px 8px;
 }
 
 .c14-divider {
@@ -3853,33 +4601,268 @@ button.ck-mini-stat:hover {
 
 .c14-grid {
   display: grid;
-  grid-template-columns: repeat(14, minmax(0, 1fr));
-  gap: 4px;
+  grid-template-columns: repeat(18, minmax(0, 1fr));
+  gap: 3px;
   min-width: 0;
+  overflow: hidden;
 }
 
-@media (max-width: 1520px) {
+@media (max-width: 1620px) {
   .ck-14-strip {
-    grid-template-columns: 74px 1px minmax(0, 1fr);
-    gap: 6px;
-    height: 58px;
-    padding: 5px 8px;
+    grid-template-columns: 68px 1px minmax(0, 1fr);
+    gap: 5px;
+    height: 56px;
+    padding: 5px 7px;
+  }
+  .c14-grid {
+    gap: 2px;
   }
   .ck-14-strip .ck-comm-mini strong,
   .c14-name {
-    font-size: 11px;
+    font-size: 10.5px;
+    letter-spacing: -0.02em;
   }
 }
 
-@media (max-width: 1280px) {
-  .c14-grid {
-    display: flex;
-    overflow-x: auto;
-    scrollbar-width: thin;
+@media (max-width: 1320px) {
+  .ck-14-strip .ck-comm-mini strong,
+  .c14-name {
+    font-size: 10px;
   }
-  .c14-grid .ck-comm-mini {
-    flex: 0 0 64px;
+  .c14-dot {
+    width: 5px;
+    height: 5px;
   }
+}
+
+.ck-rail-swap-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.ck-cat-row {
+  grid-template-columns: 84px minmax(0, 1fr) auto !important;
+}
+.ck-cat-row b {
+  white-space: nowrap;
+  min-width: 40px;
+}
+
+.ck-rank-name {
+  min-width: 54px;
+}
+
+.ck-honor-list,
+.ck-bldg-list,
+.ck-watch-list {
+  display: grid;
+  gap: 5px;
+}
+.ck-honor-row {
+  width: 100%;
+  border: var(--hair) solid color-mix(in srgb, var(--primary) 16%, var(--ck-line));
+  border-left: 2.5px solid var(--primary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--r-xs);
+  background: color-mix(in srgb, var(--primary) 5%, var(--ck-panel-solid));
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+}
+.ck-honor-row:hover {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 11%, var(--ck-panel-solid));
+  transform: translateY(-1px);
+}
+.ck-police-btn {
+  width: 100%;
+  border: var(--hair) solid color-mix(in srgb, var(--ck-accent) 16%, var(--ck-line));
+  border-left: 2.5px solid var(--ck-accent);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+}
+.ck-police-btn:hover {
+  border-color: var(--ck-accent);
+  background: rgba(128, 148, 170, 0.15);
+  transform: translateY(-1px);
+}
+.ck-honor-comm {
+  flex-shrink: 0;
+  font-weight: 700;
+  color: var(--primary);
+  white-space: nowrap;
+}
+.ck-honor-title {
+  color: var(--ck-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ck-bldg-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--r-xs);
+  border: var(--hair) solid color-mix(in srgb, var(--chart-4) 22%, var(--ck-line));
+  background: color-mix(in srgb, var(--chart-4) 6%, var(--ck-panel-solid));
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+.ck-bldg-row:hover {
+  border-color: var(--chart-4);
+  background: color-mix(in srgb, var(--chart-4) 13%, var(--ck-panel-solid));
+}
+.ck-bldg-main {
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+.ck-bldg-main strong {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ck-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ck-bldg-main small {
+  font-size: 10px;
+  color: var(--ck-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ck-bldg-kpi {
+  text-align: right;
+  flex-shrink: 0;
+  display: grid;
+  gap: 1px;
+}
+.ck-bldg-kpi b {
+  font-size: 11.5px;
+  color: var(--chart-4);
+}
+.ck-bldg-kpi span {
+  font-size: 9.5px;
+  color: var(--ck-muted);
+}
+.ck-watch-item {
+  width: 100%;
+  display: grid;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: var(--r-xs);
+  border: var(--hair) solid var(--ck-line);
+  background: rgba(128, 148, 170, 0.07);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+.ck-watch-item:hover {
+  border-color: var(--ck-warn);
+  background: rgba(128, 148, 170, 0.14);
+}
+.ck-watch-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ck-watch-top strong {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ck-ink);
+}
+.ck-watch-item small {
+  font-size: 10px;
+  color: var(--ck-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.c14-dot.d-ind { background: var(--chart-4); box-shadow: 0 0 0 2px color-mix(in srgb, var(--chart-4) 24%, transparent); }
+.ck-comm-mini.is-industrial {
+  border-color: color-mix(in srgb, var(--chart-4) 48%, var(--ck-border));
+  background: color-mix(in srgb, var(--chart-4) 8%, var(--ck-surface));
+}
+.ck-quad-cell.is-dept-active {
+  border-color: color-mix(in srgb, var(--cell-tone) 62%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--cell-tone) 26%, transparent) inset;
+}
+.ck-quad-cell strong small {
+  font-size: 9.5px;
+  font-weight: 600;
+  margin-left: 1px;
+  opacity: 0.8;
+}
+.ck-ind-banner {
+  margin-top: 6px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--chart-4) 42%, var(--ck-border));
+  background: color-mix(in srgb, var(--chart-4) 10%, transparent);
+  color: var(--ck-ink);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+.ck-ind-banner:hover,
+.ck-ind-banner.active {
+  border-color: var(--chart-4);
+  background: color-mix(in srgb, var(--chart-4) 18%, transparent);
+}
+.ck-ind-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--chart-4);
+  color: #fff;
+  white-space: nowrap;
+}
+.ck-ind-name {
+  font-weight: 700;
+  white-space: nowrap;
+}
+.ck-ind-banner b {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--chart-4);
+  white-space: nowrap;
+}
+.ck-src-chip {
+  display: inline-block;
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 0 4px;
+  margin-right: 4px;
+  border-radius: 3px;
+  line-height: 1.35;
+}
+.ck-src-chip.is-hotline {
+  background: color-mix(in srgb, var(--ck-danger) 16%, transparent);
+  color: var(--ck-danger);
+}
+.ck-src-chip.is-self {
+  background: color-mix(in srgb, var(--ck-ok) 16%, transparent);
+  color: var(--ck-ok);
 }
 
 .ck-14-strip .ck-comm-mini {
@@ -4692,6 +5675,9 @@ button.ck-mini-stat:hover {
     overflow: visible;
     text-overflow: clip;
   }
+  .ck-stage[data-panel="data"] .ck-pill-slider {
+    display: none;
+  }
   .ck-stage[data-panel="data"] .ck-chapter-brief {
     height: auto;
     min-height: 32px;
@@ -4699,6 +5685,11 @@ button.ck-mini-stat:hover {
     flex-wrap: wrap;
     justify-content: space-between;
     row-gap: 6px;
+  }
+  .ck-stage[data-panel="data"] .ck-brief-swap {
+    flex: 1 0 100%;
+    order: 3;
+    height: auto;
   }
   .ck-stage[data-panel="data"] .ck-brief-text {
     flex: 1 0 100%;
@@ -5104,11 +6095,25 @@ button.ck-mini-stat:hover {
   overflow: hidden;
 }
 
-/* 分级口径：标杆 / 平稳 / 关注 / 督办（与三维图例一致） */
+/* 分级口径：标杆 / 平稳 / 关注 / 督办（安全生产专题） */
 .c14-dot.d-lead { background: var(--lv-lead); }
 .ck-14-strip .c14-dot.d-ok,
 .ck-brief-health .c14-dot.d-ok { background: var(--lv-ok); }
 .ck-14-strip .ck-comm-mini.lv-lead strong { color: var(--lv-lead); }
+
+/* 全域总览 · 实时运行态势专属四色（青碧/靛蓝/藤紫/品玫，与其余四专题彻底区分） */
+.c14-dot.d-rt-calm { background: #0d9488; }
+.c14-dot.d-rt-active { background: #6366f1; }
+.c14-dot.d-rt-near { background: #9333ea; }
+.c14-dot.d-rt-overdue { background: #be185d; box-shadow: 0 0 0 2px rgba(190, 24, 93, 0.22); }
+.ck-14-strip .ck-comm-mini.lv-rt-calm strong { color: #0f766e; }
+.ck-14-strip .ck-comm-mini.lv-rt-active strong { color: #4f46e5; }
+.ck-14-strip .ck-comm-mini.lv-rt-near strong { color: #7e22ce; }
+.ck-14-strip .ck-comm-mini.lv-rt-overdue strong { color: #be185d; }
+.cockpit-dark .ck-14-strip .ck-comm-mini.lv-rt-calm strong { color: #2dd4bf; }
+.cockpit-dark .ck-14-strip .ck-comm-mini.lv-rt-active strong { color: #818cf8; }
+.cockpit-dark .ck-14-strip .ck-comm-mini.lv-rt-near strong { color: #c084fc; }
+.cockpit-dark .ck-14-strip .ck-comm-mini.lv-rt-overdue strong { color: #f472b6; }
 .ck-14-strip .ck-comm-mini.is-map-hover:not(.active) {
   transform: translateY(-2px);
   border-color: color-mix(in srgb, var(--primary) 48%, var(--ck-border));
@@ -5559,23 +6564,239 @@ button.ck-mini-stat:hover {
   transition: width 0.6s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* 章节切换：旧内容淡出 → 新内容上浮淡入，排行条从左舒展 */
-.ck-swap-enter-active {
-  transition: opacity 0.26s ease, transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+/* 章节切换：沿用初始入场“自上而下丝绸渐现”思路，旧内容自上而下渐隐、经 15% 过渡光带后新内容逐块渐显（零内容重叠、零闪白） */
+.ck-rail-swap-viewport {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow-x: clip;
+  overflow-y: visible;
 }
-.ck-swap-leave-active {
-  transition: opacity 0.15s ease;
+.ck-rail-swap-viewport.is-swapping {
+  overflow: hidden;
 }
-.ck-swap-enter-from {
-  opacity: 0;
-  transform: translate3d(0, 6px, 0);
+
+/* 自上而下滑落的柔雾过渡带：精准贴合新旧内容间 15% 隔离间隙中央 */
+.ck-swap-band {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 22%;
+  pointer-events: none;
+  z-index: 4;
+  will-change: transform, opacity;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    color-mix(in srgb, var(--primary) 6%, transparent) 38%,
+    color-mix(in srgb, var(--primary) 14%, transparent) 50%,
+    color-mix(in srgb, var(--primary) 6%, transparent) 62%,
+    transparent 100%
+  );
+  animation: ckCurtainBandDown 0.54s cubic-bezier(0.25, 0.8, 0.25, 1) both;
 }
-.ck-swap-leave-to {
-  opacity: 0;
+.ck-shell.is-dark .ck-swap-band {
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(243, 210, 153, 0.06) 38%,
+    rgba(243, 210, 153, 0.15) 50%,
+    rgba(243, 210, 153, 0.06) 62%,
+    transparent 100%
+  );
 }
-.ck-swap-enter-active .ck-cat-track > i {
+@keyframes ckCurtainBandDown {
+  0% { transform: translate3d(0, -284%, 0); opacity: 0; }
+  14% { opacity: 1; }
+  84% { opacity: 1; }
+  100% { transform: translate3d(0, 625%, 0); opacity: 0; }
+}
+
+/* 左右侧轨主体：自上而下双渐变遮罩幕布扫切（旧在下方渐隐，新在上方渐现，恒留 15% 无重叠过渡带） */
+.ck-curtain-leave-active {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  pointer-events: none;
+  z-index: 1;
+  will-change: transform, -webkit-mask-position, mask-position;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, transparent 52%, #000 59%, #000 100%);
+  mask-image: linear-gradient(180deg, transparent 0%, transparent 52%, #000 59%, #000 100%);
+  -webkit-mask-size: 100% 300%;
+  mask-size: 100% 300%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  animation: ckCurtainMaskOut 0.54s cubic-bezier(0.25, 0.8, 0.25, 1) both;
+}
+.ck-curtain-enter-active {
+  position: relative;
+  z-index: 2;
+  will-change: -webkit-mask-position, mask-position;
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 40%, transparent 47%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 0%, #000 40%, transparent 47%, transparent 100%);
+  -webkit-mask-size: 100% 300%;
+  mask-size: 100% 300%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  animation: ckCurtainMaskIn 0.54s cubic-bezier(0.25, 0.8, 0.25, 1) both;
+}
+@keyframes ckCurtainMaskOut {
+  0% {
+    -webkit-mask-position: 0% 100%;
+    mask-position: 0% 100%;
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    -webkit-mask-position: 0% 0%;
+    mask-position: 0% 0%;
+    transform: translate3d(0, -6px, 0);
+  }
+}
+@keyframes ckCurtainMaskIn {
+  0% {
+    -webkit-mask-position: 0% 100%;
+    mask-position: 0% 100%;
+  }
+  100% {
+    -webkit-mask-position: 0% 0%;
+    mask-position: 0% 0%;
+  }
+}
+
+/* 新模块内部各区块随幕布自上而下错峰轻浮落位（全部在 540ms 内自然收束） */
+.ck-curtain-enter-active .ck-block:nth-of-type(1) {
+  animation: ckCurtainBlockRise 0.30s cubic-bezier(0.22, 1, 0.36, 1) 0.04s both;
+}
+.ck-curtain-enter-active .ck-block:nth-of-type(2) {
+  animation: ckCurtainBlockRise 0.30s cubic-bezier(0.22, 1, 0.36, 1) 0.10s both;
+}
+.ck-curtain-enter-active .ck-block:nth-of-type(3) {
+  animation: ckCurtainBlockRise 0.30s cubic-bezier(0.22, 1, 0.36, 1) 0.16s both;
+}
+.ck-curtain-enter-active .ck-block:nth-of-type(4) {
+  animation: ckCurtainBlockRise 0.30s cubic-bezier(0.22, 1, 0.36, 1) 0.22s both;
+}
+@keyframes ckCurtainBlockRise {
+  0% {
+    transform: translate3d(0, 10px, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+.ck-curtain-enter-active .ck-cat-track > i,
+.ck-curtain-enter-active .ck-share-bar > i,
+.ck-curtain-enter-active .ck-sla-track > i {
   transform-origin: left center;
-  animation: ckBarExpand 0.7s cubic-bezier(0.22, 1, 0.36, 1) 0.06s both;
+  animation: ckBarExpand 0.40s cubic-bezier(0.22, 1, 0.36, 1) 0.14s both;
+}
+
+/* 标题牌文字 & 专题研判条：同步自上而下无重叠柔切 */
+.ck-title-swap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  overflow: hidden;
+  min-width: 0;
+}
+.ck-title-swap > .ck-title-text {
+  display: inline-flex;
+  align-items: center;
+}
+.ck-brief-swap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+.ck-brief-swap > .ck-brief-text {
+  width: 100%;
+  display: block;
+}
+.ck-brief-swap > .ck-text-drop-leave-active {
+  display: flex;
+  align-items: center;
+}
+.ck-text-drop-leave-active {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  pointer-events: none;
+  will-change: transform, opacity;
+  transition:
+    transform 0.36s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.18s cubic-bezier(0.4, 0, 1, 1);
+}
+.ck-text-drop-enter-active {
+  position: relative;
+  z-index: 1;
+  will-change: transform, opacity;
+  transition:
+    transform 0.38s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.24s cubic-bezier(0.16, 1, 0.3, 1) 0.10s;
+}
+.ck-text-drop-leave-to {
+  transform: translate3d(0, 118%, 0);
+  opacity: 0;
+}
+.ck-text-drop-enter-from {
+  transform: translate3d(0, -118%, 0);
+  opacity: 0;
+}
+
+/* 顶部主题板块 Tab 滑动指示器（自适应 1~5 个授权板块） */
+.ck-chapter-tabs {
+  position: relative;
+  grid-template-columns: repeat(var(--tab-count, 5), minmax(0, 1fr)) !important;
+}
+.ck-chapter-tabs .ck-pill {
+  position: relative;
+  z-index: 1;
+  transition: color 0.24s ease, background-color 0.18s ease;
+}
+.ck-pill-slider {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc((100% - 8px - (var(--tab-count, 5) - 1) * 2px) / var(--tab-count, 5));
+  border-radius: calc(var(--r-md) - 4px);
+  background: var(--ck-panel-solid);
+  box-shadow: var(--e1);
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform;
+  transform: translate3d(calc(var(--tab-idx, 0) * (100% + 2px)), 0, 0);
+  transition:
+    transform 0.38s cubic-bezier(0.32, 0.72, 0, 1),
+    background 0.24s ease,
+    box-shadow 0.24s ease;
+}
+.ck-pill-slider.is-vermilion-light,
+.ck-pill-slider.is-dark {
+  background: var(--primary);
+  box-shadow: var(--e-accent);
+}
+.ck-pill-slider.is-vermilion-dark {
+  background: linear-gradient(135deg, rgba(200, 30, 43, 0.72), rgba(155, 20, 33, 0.56));
+  box-shadow: inset 0 0 0 1px rgba(232, 196, 132, 0.45);
+}
+.ck-stage:not([data-panel="data"]) .ck-chapter-tabs.is-report-mode .ck-pill.active,
+.ck-stage[data-panel="map"] .ck-chapter-tabs.is-report-mode .ck-pill.active {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+@media (min-width: 1101px) {
+  .ck-chapter-tabs.is-report-mode .ck-pill.active {
+    background: transparent !important;
+    box-shadow: none !important;
+  }
 }
 
 /* 巡演进度线 */
@@ -5625,15 +6846,22 @@ button.ck-mini-stat:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ck-swap-enter-active,
-  .ck-swap-leave-active,
+  .ck-text-drop-enter-active,
+  .ck-text-drop-leave-active,
+  .ck-pill-slider,
   .ck-list-move,
   .ck-cat-track > i,
   .ck-share-bar > i,
   .ck-sla-track > i {
     transition: none !important;
   }
-  .ck-swap-enter-active .ck-cat-track > i,
+  .ck-curtain-enter-active,
+  .ck-curtain-leave-active,
+  .ck-curtain-enter-active .ck-block,
+  .ck-curtain-enter-active .ck-cat-track > i,
+  .ck-curtain-enter-active .ck-share-bar > i,
+  .ck-curtain-enter-active .ck-sla-track > i,
+  .ck-swap-band,
   .ck-list-enter-active,
   .ck-live-item.is-fresh,
   .ck-tour-progress {

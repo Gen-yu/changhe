@@ -132,7 +132,7 @@ function openDrill(kind, extra = '') {
 
 <template>
   <AppShell title="数据中枢" :subtitle="`${scope}实时运行监测 · 正射俯拍影像联动 · 带虚线指标均支持授权明细下钻`">
-    <!-- 顶部 14 社区速选联动条（R13） -->
+    <!-- 顶部 18 社区（17 居民 + 畅和产业）速选联动条（R13） -->
     <section class="comm-filter-strip">
       <button
         type="button"
@@ -141,7 +141,7 @@ function openDrill(kind, extra = '') {
         :disabled="role.scope !== '全街道'"
         @click="store.selectedCommunity = '全街道'"
       >
-        全街道（14社区）
+        全街道（{{ COMMUNITIES.length }}社区）
       </button>
       <button
         v-for="c in COMMUNITIES"

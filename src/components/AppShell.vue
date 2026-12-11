@@ -2,14 +2,14 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import {
-  Compass, Database, BookOpen, Shield, Layers, Table2,
-  Smartphone, Server, WifiOff, PanelLeftClose, PanelLeftOpen, Monitor, Menu, X
+  Compass, Flag, Briefcase, Layers, ShieldAlert, Table2,
+  Server, WifiOff, PanelLeftClose, PanelLeftOpen, Monitor, Menu, X, Grid
 } from 'lucide-vue-next'
 import AppSelect from './AppSelect.vue'
 import BrandLogo from './BrandLogo.vue'
 import GovWatermark from './GovWatermark.vue'
 import {
-  store, PRESETS, ROLES, COMMUNITIES, getCurrentRole, getEffectiveCommunity,
+  store, PRESETS, COMMUNITIES, getAllRoles, getCurrentRole, getEffectiveCommunity,
   applyPreset, switchRole, resetDemoData, showToast
 } from '../store/appStore'
 
@@ -41,51 +41,99 @@ function closeMobileNav() {
   mobileNavOpen.value = false
 }
 
+const allRoles = computed(() => getAllRoles())
 const currentRole = computed(() => getCurrentRole())
 const effectiveScope = computed(() => getEffectiveCommunity())
 
-const SIDEBAR_GROUPS = [
+// 具体分管领导（授权板块 ≤ 3 个）保留各自独立分组，层次舒展不空旷
+const SEPARATE_DOMAIN_GROUPS = [
   {
-    id: 'portal',
-    title: '门户总览',
+    id: 'overview',
+    title: '全域总览',
     icon: Compass,
     items: [
-      { path: '/portal', label: '工作总览' },
-      { path: '/grid', label: '治理一张图', query: { tab: 'onemap' } }
+      { path: '/portal', label: '综合门户' },
+      { path: '/think-tank', label: '数据智库', moduleIdx: 0 },
+      { path: '/data-hub', label: '运行监测', moduleIdx: 0 }
     ]
   },
   {
-    id: 'data',
-    title: '中枢与智库',
-    icon: Database,
+    id: 'party',
+    title: '党的建设',
+    moduleIdx: 1,
+    icon: Flag,
     items: [
-      { path: '/data-hub', label: '数据中枢' },
-      { path: '/think-tank', label: '数据智库' }
+      { path: '/party', label: '党的建设', moduleIdx: 1 },
+      { path: '/armed-forces', label: '数字武装', moduleIdx: 1 }
     ]
   },
   {
-    id: 'armed',
-    title: '数字武装',
-    icon: Shield,
+    id: 'economy',
+    title: '经济发展',
+    moduleIdx: 2,
+    icon: Briefcase,
     items: [
-      { path: '/armed-forces', label: '五专题工作台' }
+      { path: '/economy', label: '经济发展', moduleIdx: 2 }
     ]
   },
   {
-    id: 'grid',
-    title: '网格治理',
+    id: 'governance',
+    title: '社会治理',
+    moduleIdx: 3,
     icon: Layers,
     items: [
-      { path: '/grid', label: '事件研判', badge: 'events', query: { tab: 'triage' } },
-      { path: '/grid', label: '楼栋房态', query: { tab: 'building' } },
+      { path: '/governance', label: '社会治理', moduleIdx: 3 }
+    ]
+  },
+  {
+    id: 'safety',
+    title: '安全生产',
+    moduleIdx: 4,
+    icon: ShieldAlert,
+    items: [
+      { path: '/safety', label: '安全生产', moduleIdx: 4 }
+    ]
+  }
+]
+
+// 全域统筹角色（授权板块 ≥ 4 个，如主要领导/社区书记）合并为紧凑 2 列「全域总览」
+const COMPACT_DOMAIN_GROUP = {
+  id: 'domain-overview',
+  title: '全域总览',
+  icon: Compass,
+  items: [
+    { path: '/portal', label: '综合门户', moduleIdx: 0 },
+    { path: '/think-tank', label: '数据智库', moduleIdx: 0 },
+    { path: '/data-hub', label: '运行监测', moduleIdx: 0 },
+    { path: '/party', label: '党的建设', moduleIdx: 1 },
+    { path: '/armed-forces', label: '数字武装', moduleIdx: 1 },
+    { path: '/economy', label: '经济发展', moduleIdx: 2 },
+    { path: '/governance', label: '社会治理', moduleIdx: 3 },
+    { path: '/safety', label: '安全生产', moduleIdx: 4 }
+  ]
+}
+
+// 下层：3 大公共能力平台（完整保留，左侧顺序与右侧顶部 Tab 严格一致）
+const BASE_PLATFORM_GROUPS = [
+  {
+    id: 'grid-platform',
+    title: '网格治理中心',
+    isBase: true,
+    icon: Grid,
+    items: [
+      { path: '/grid', label: '事件办理', badge: 'events', query: { tab: 'triage' } },
+      { path: '/grid', label: '治理一图', query: { tab: 'onemap' } },
+      { path: '/grid', label: '立体房态', query: { tab: 'building' } },
       { path: '/grid', label: '权责规则', query: { tab: 'rules' } },
       { path: '/grid', label: '轨迹督办', query: { tab: 'patrol' } },
-      { path: '/grid', label: '绩效分析', query: { tab: 'analysis' } }
+      { path: '/grid', label: '绩效打印', query: { tab: 'analysis' } },
+      { path: '/mobile', label: '掌上网格' }
     ]
   },
   {
     id: 'direct',
-    title: '数据直达',
+    title: '数据直达 · 一表通',
+    isBase: true,
     icon: Table2,
     items: [
       { path: '/data-direct', label: '分色宽表', query: { tab: 'overview' } },
@@ -97,32 +145,42 @@ const SIDEBAR_GROUPS = [
     ]
   },
   {
-    id: 'mobile',
-    title: '移动办公',
-    icon: Smartphone,
-    items: [
-      { path: '/mobile', label: '掌上协同' }
-    ]
-  },
-  {
     id: 'xinchuang',
-    title: '信创底座',
+    title: '权限与安全保障',
+    isBase: true,
     icon: Server,
     items: [
-      { path: '/xinchuang', label: '安全保障' }
+      { path: '/xinchuang', label: '动态权限与安全' }
     ]
   }
 ]
 
 const filteredGroups = computed(() => {
-  const allowed = currentRole.value.allowedRoutes
+  const allowed = currentRole.value.allowedRoutes || []
+  const allowedMods = Array.isArray(currentRole.value.allowedCockpitModules)
+    ? currentRole.value.allowedCockpitModules
+    : [0, 1, 2, 3, 4]
   const q = menuSearch.value.trim()
-  return SIDEBAR_GROUPS.map((g) => {
-    const permitted = g.items.filter((it) => allowed.includes(it.path))
+  const useCompact = allowedMods.length >= 4
+  const sourceGroups = [
+    ...(useCompact ? [COMPACT_DOMAIN_GROUP] : SEPARATE_DOMAIN_GROUPS),
+    ...BASE_PLATFORM_GROUPS
+  ]
+  return sourceGroups.map((g) => {
+    if (typeof g.moduleIdx === 'number' && !allowedMods.includes(g.moduleIdx)) {
+      return { ...g, items: [] }
+    }
+    const permitted = g.items.filter((it) => {
+      if (typeof it.moduleIdx === 'number' && !allowedMods.includes(it.moduleIdx)) return false
+      if (['/party', '/armed-forces', '/economy', '/governance', '/safety'].includes(it.path)) return true
+      return allowed.includes(it.path)
+    })
     const matched = q ? permitted.filter((it) => `${g.title}${it.label}`.includes(q)) : permitted
     return { ...g, items: matched }
   }).filter((g) => g.items.length > 0)
 })
+
+const firstBaseGroupId = computed(() => filteredGroups.value.find((g) => g.isBase)?.id || '')
 
 const totalVisibleItems = computed(() => filteredGroups.value.reduce((a, g) => a + g.items.length, 0))
 const allCollapsed = computed(() => filteredGroups.value.length > 0 && filteredGroups.value.every((g) => collapsedGroups.value[g.id]))
@@ -147,7 +205,16 @@ function toggleAllGroups() {
 function isItemActive(it) {
   if (route.path !== it.path) return false
   if (it.query?.tab) {
-    return (route.query.tab || (it.path === '/grid' ? 'triage' : 'overview')) === it.query.tab
+    const defaultTab = it.path === '/grid' ? 'triage' : 'overview'
+    const curTab = String(route.query.tab || defaultTab)
+    if (curTab !== it.query.tab) return false
+  }
+  if (it.query?.cat) {
+    return route.query.cat === it.query.cat
+  }
+  if (it.query?.btype) {
+    const curBtype = route.query.btype || 'residential'
+    return curBtype === it.query.btype
   }
   return true
 }
@@ -204,7 +271,7 @@ function selectPreset(id, event) {
 }
 
 const scopeOptions = computed(() => [
-  { value: '全街道', label: '辖区：全街道' },
+  { value: '全街道', label: `辖区：全街道（${COMMUNITIES.length}社区）` },
   ...COMMUNITIES.map((c) => ({ value: c.name, label: `辖区：${c.name}` }))
 ])
 
@@ -216,9 +283,16 @@ function onScopeChange(val) {
 function handleSwitchRole(roleId) {
   switchRole(roleId)
   dropdownOpen.value = false
-  const targetRole = ROLES.find((r) => r.id === roleId)
-  if (targetRole && !targetRole.allowedRoutes.includes(route.path)) {
-    router.push('/portal')
+  const targetRole = allRoles.value.find((r) => r.id === roleId)
+  if (!targetRole) return
+  const mods = Array.isArray(targetRole.allowedCockpitModules) ? targetRole.allowedCockpitModules : [0, 1, 2, 3, 4]
+  const curModIdx = route.meta?.moduleIdx
+  const ok = typeof curModIdx === 'number'
+    ? mods.includes(curModIdx)
+    : (targetRole.allowedRoutes || []).includes(route.path)
+  if (!ok) {
+    const landing = ['/portal', '/party', '/economy', '/governance', '/safety'][targetRole.defaultCockpitModule] || '/portal'
+    router.push(landing)
   }
 }
 
@@ -325,7 +399,7 @@ onBeforeUnmount(() => {
           <div
             class="pg-brand"
             style="cursor: pointer"
-            :title="isSidebarCollapsed ? '长河街道智慧社区 · 返回工作总览' : ''"
+            :title="isSidebarCollapsed ? '长河街道智慧社区 · 返回综合门户' : ''"
             @click="closeMobileNav(); router.push('/portal')"
           >
             <BrandLogo :size="isSidebarCollapsed ? 32 : 36" />
@@ -355,7 +429,7 @@ onBeforeUnmount(() => {
           <template v-if="!isSidebarCollapsed">
             <div>
               <strong>领导驾驶舱大屏</strong>
-              <small>一屏双态 · 14 社区治理一张图</small>
+              <small>一屏双态 · 17+1 社区治理一张图</small>
             </div>
             <span class="pg-cockpit-dot"></span>
           </template>
@@ -379,12 +453,14 @@ onBeforeUnmount(() => {
           </div>
 
           <nav class="pg-nav-scroll">
-            <div
-              v-for="g in filteredGroups"
-              :key="g.id"
-              class="pg-group"
-              :class="{ collapsed: !menuSearch.trim() && collapsedGroups[g.id] }"
-            >
+            <template v-for="g in filteredGroups" :key="g.id">
+              <div v-if="g.id === firstBaseGroupId" class="pg-section-divider">
+                <span>公共能力平台</span>
+              </div>
+              <div
+                class="pg-group"
+                :class="{ collapsed: !menuSearch.trim() && collapsedGroups[g.id] }"
+              >
               <button
                 type="button"
                 class="pg-group-head"
@@ -415,6 +491,7 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
+            </template>
             <div v-if="!filteredGroups.length" class="empty-box" style="padding: 20px 8px">
               <span>未找到匹配功能</span>
             </div>
@@ -559,9 +636,9 @@ onBeforeUnmount(() => {
           <strong>{{ currentRole.name }}（{{ currentRole.userName }}）</strong>
           <span>当前辖区：{{ effectiveScope }}</span>
         </div>
-        <div class="dd-label">切换工作岗位</div>
+        <div class="dd-label">切换工作岗位（实时生效）</div>
         <button
-          v-for="r in ROLES"
+          v-for="r in allRoles"
           :key="r.id"
           type="button"
           role="menuitem"
@@ -599,5 +676,24 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.pg-section-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 4px 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ink-soft);
+  letter-spacing: 0.04em;
+}
+
+.pg-section-divider::before,
+.pg-section-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
 }
 </style>

@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import { ArrowLeft, Download, Users, Building2, Home, Trees, ChevronRight } from 'lucide-vue-next'
 import AppShell from '../components/AppShell.vue'
 import DrilldownDrawer from '../components/DrilldownDrawer.vue'
-import { getEffectiveCommunity, getVisibleCommunities, addAuditLog, showToast } from '../store/appStore'
+import { COMMUNITIES, getEffectiveCommunity, getVisibleCommunities, addAuditLog, showToast } from '../store/appStore'
 import { exportRealCsv } from '../utils/exportFile'
 import {
   buildGridStaffDrill,
@@ -156,7 +156,7 @@ function exportCurrentTopic() {
 </script>
 
 <template>
-  <AppShell title="数据智库" :subtitle="`${scope}四本法定家底 · 图表与 14 社区明细表同口径联动`">
+  <AppShell title="数据智库" :subtitle="`${scope}四本法定家底 · 图表与 ${COMMUNITIES.length} 社区明细表同口径联动`">
     <template #top-extra>
       <button type="button" class="btn sm" @click="router.push('/portal')">
         <ArrowLeft :size="14" />

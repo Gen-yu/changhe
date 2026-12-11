@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   Table2, Wrench, FileSpreadsheet, GitCompare, History, FileOutput,
   Lock, ShieldAlert, Plus, Upload, Download, CheckCircle2, Trash2, Bell, Pause, Play
@@ -9,7 +9,7 @@ import AppShell from '../components/AppShell.vue'
 import AppSelect from '../components/AppSelect.vue'
 import NativeDrawer from '../components/NativeDrawer.vue'
 import {
-  store, COMMUNITIES, ROLES, getCurrentRole, getEffectiveCommunity,
+  store, COMMUNITIES, getAllRoles, getCurrentRole, getEffectiveCommunity, getVisibleCommunities,
   switchRole, addAuditLog, showToast, nowStr, recalculateLedgerRecord
 } from '../store/appStore'
 import {
@@ -18,13 +18,28 @@ import {
 import { exportRealCsv, exportMultiSheetExcel } from '../utils/exportFile'
 
 const route = useRoute()
+const router = useRouter()
 const role = computed(() => getCurrentRole())
 const scope = computed(() => getEffectiveCommunity())
 const dd = store.dataDirect
 
-const activeTab = ref(String(route.query.tab || 'overview')) // overview | model | fill | verify | query | report
+const DATA_DIRECT_TABS = new Set(['overview', 'model', 'fill', 'verify', 'query', 'report'])
+function resolveDataDirectTab(t) {
+  const val = String(t || 'overview')
+  return DATA_DIRECT_TABS.has(val) ? val : 'overview'
+}
+
+const activeTab = ref(resolveDataDirectTab(route.query.tab)) // overview | model | fill | verify | query | report
 watch(() => route.query.tab, (t) => {
-  if (t) activeTab.value = String(t)
+  const next = resolveDataDirectTab(t)
+  if (activeTab.value !== next) activeTab.value = next
+})
+watch(activeTab, (tab) => {
+  if (route.path !== '/data-direct') return
+  const next = resolveDataDirectTab(tab)
+  if (String(route.query.tab || '') !== next) {
+    router.replace({ path: '/data-direct', query: { ...route.query, tab: next } })
+  }
 })
 const entLedger = computed(() => dd.ledgers[0])
 
@@ -42,12 +57,12 @@ function togglePauseTask(tk) {
 function appendAssignee(tk) {
   const next = COMMUNITIES.find((c) => !tk.assignees.includes(c.name))
   if (!next) {
-    showToast('已覆盖全街道 14 个社区')
+    showToast(`已覆盖全街道 ${COMMUNITIES.length} 个社区`)
     return
   }
   tk.assignees.push(next.name)
   tk.totalTarget += 3
-  addAuditLog(`向采集任务「${tk.name}」追加填报社区：${next.name}`, '口经稳定')
+  addAuditLog(`向采集任务「${tk.name}」追加填报社区：${next.name}`, '口径稳定')
   showToast(`已追加「${next.name}」，原有社区已采数据口径纹丝不动`)
 }
 
@@ -66,15 +81,48 @@ function sendTaskRemind(tk) {
   showToast('已向未完成填报网格员推送待办提醒（支持内网邮件扩展）')
 }
 
+// 按角色行级隔离与辖区范围过滤当前可见宽表记录（全页签同口径隔离）
+const scopedRecords = computed(() =>
+  dd.records.filter((r) => {
+    if (r.deleted) return false
+    if (role.value.rowIsolationOnlySelf && r.createdBy !== role.value.userName) return false
+    if (!role.value.rowIsolationOnlySelf && scope.value !== '全街道' && r.community !== scope.value) return false
+    return true
+  })
+)
+
+const scopedVerifyItems = computed(() =>
+  dd.verifyBatch.items.filter((it) => scope.value === '全街道' || it.community === scope.value)
+)
+
+const dataDirectRoles = computed(() =>
+  getAllRoles().filter((r) => (r.allowedRoutes || []).includes('/data-direct'))
+)
+
 // 演示核心杀手锏：市监所仅补填 3 列，提交后在「长河便民连锁超市」同一行合并！
 const quickMarketShopUid = ref('UID-ENT-001')
 const quickFoodLicense = ref('有效期内')
 const quickHealthCerts = ref(6)
 const quickColdChain = ref(['冷链台账齐全', '进货票据规范'])
 
+watch(
+  scopedRecords,
+  (list) => {
+    if (!list.length) {
+      quickMarketShopUid.value = ''
+    } else if (!list.some((r) => r.uid === quickMarketShopUid.value)) {
+      quickMarketShopUid.value = list[0].uid
+    }
+  },
+  { immediate: true }
+)
+
 function submitIncrementalMerge() {
-  const rec = dd.records.find((r) => r.uid === quickMarketShopUid.value)
-  if (!rec) return
+  const rec = scopedRecords.value.find((r) => r.uid === quickMarketShopUid.value)
+  if (!rec) {
+    showToast('当前权限范围内暂无可归并主体记录')
+    return
+  }
   rec.values.foodLicense = quickFoodLicense.value
   rec.values.healthCerts = Number(quickHealthCerts.value) || 0
   rec.values.coldChain = [...quickColdChain.value]
@@ -187,7 +235,7 @@ function commitBatchGrid() {
     const vals = recalculateLedgerRecord(entLedger.value, {
       ...row,
       ownerName: row.ownerName || '社区核录负责人',
-      idCard: '371402198501012817',
+      idCard: '371402198501012815',
       gasAlarm: '不涉燃气',
       foodLicense: '不涉食品',
       healthCerts: 0,
@@ -236,8 +284,22 @@ function exportOnlyErrorRows() {
 }
 
 function fixAllImportErrors() {
+  const pending = importDiag.value.errors.filter((e) => !e.fixed)
+  if (!pending.length) {
+    showToast('当前异常行已全部修正入库')
+    return
+  }
   importDiag.value.errors.forEach((e, idx) => {
-    e.value = e.fixedValue
+    if (e.fixed) return
+    // 若用户已在输入框手工修正为合法值则优先保留，否则自动填充标准修正值
+    let finalVal = e.fixedValue
+    if (idx === 0 && validateIdCard(e.value).valid) finalVal = String(e.value).trim().toUpperCase()
+    else if (idx === 1 && validatePhone(e.value).valid) finalVal = String(e.value).trim()
+    else if (idx === 2) {
+      const n = Number(e.value)
+      if (Number.isFinite(n) && n >= 0 && n <= 500) finalVal = String(n)
+    }
+    e.value = finalVal
     e.fixed = true
     const code = `91371400MA3IMP00${idx + 1}X`
     if (!dd.records.some((r) => r.values.creditCode === code)) {
@@ -246,10 +308,10 @@ function fixAllImportErrors() {
         shopName: e.shopName,
         community: scope.value === '全街道' ? '德馨社区' : scope.value,
         ownerName: '模板导入负责人',
-        idCard: idx === 0 ? e.fixedValue : '371402198506123311',
-        phone: idx === 1 ? e.fixedValue : '13853492018',
+        idCard: idx === 0 ? finalVal : '371402198506123311',
+        phone: idx === 1 ? finalVal : '13853492018',
         requiredExt: 4,
-        actualExt: idx === 2 ? Number(e.fixedValue) : 4,
+        actualExt: idx === 2 ? Number(finalVal) : 4,
         gasAlarm: '已加装并通过测试',
         foodLicense: '有效期内',
         healthCerts: 2,
@@ -266,13 +328,13 @@ function fixAllImportErrors() {
         mergedTasksCount: 1,
         deleted: false,
         values: vals,
-        history: [{ time: nowStr(), operator: role.value.userName, action: '模板导入修正入库', taskName: activeTask.value.name, changes: [{ field: e.colName, oldVal: '异常值', newVal: e.fixedValue }] }]
+        history: [{ time: nowStr(), operator: role.value.userName, action: '模板导入修正入库', taskName: activeTask.value.name, changes: [{ field: e.colName, oldVal: '异常值', newVal: finalVal }] }]
       })
     }
   })
   importDiag.value.passed = 12
-  addAuditLog('批量导入行级在线修正 3 条异常记录并写入主宽表', '全部通过')
-  showToast('3 处错误已在线修正并写入主宽表')
+  addAuditLog(`批量导入行级在线修正 ${pending.length} 条异常记录并写入主宽表`, '全部通过')
+  showToast(`${pending.length} 处错误已在线修正并写入主宽表`)
 }
 
 // ==================== 4. 存量复合核查红绿修订回写（R32） ====================
@@ -281,7 +343,7 @@ function commitVerifyBatch() {
   if (batch.committed) return
   let updatedCnt = 0
   let deletedCnt = 0
-  batch.items.forEach((item) => {
+  scopedVerifyItems.value.forEach((item) => {
     if (!item.selected) return
     const target = dd.records.find((r) => r.uid === item.uid)
     if (!target) return
@@ -299,8 +361,11 @@ function commitVerifyBatch() {
       }
     } else {
       item.changes.forEach((ch) => {
-        target.values[ch.key] = ch.newVal
+        if (!ch.isFormula) {
+          target.values[ch.key] = ch.newVal
+        }
       })
+      Object.assign(target.values, recalculateLedgerRecord(entLedger.value, target.values))
       target.history.unshift({
         time: nowStr(),
         operator: role.value.userName,
@@ -325,11 +390,7 @@ const collisionBlocked = computed(() => isSensitiveCollisionQuery(queryKeyword.v
 
 const isolatedRecords = computed(() => {
   if (collisionBlocked.value) return []
-  return dd.records.filter((r) => {
-    if (r.deleted) return false
-    // R24 严格行级隔离：填报人仅见本人填报记录！
-    if (role.value.rowIsolationOnlySelf && r.createdBy !== role.value.userName) return false
-    if (!role.value.rowIsolationOnlySelf && scope.value !== '全街道' && r.community !== scope.value) return false
+  return scopedRecords.value.filter((r) => {
     if (queryMinGap.value !== '' && Number(r.values.extGap) < Number(queryMinGap.value)) return false
     if (queryKeyword.value.trim()) {
       const q = queryKeyword.value.trim()
@@ -387,7 +448,7 @@ function exportRealMultiSheetReport() {
     r.values.foodLicense || '待补充',
     r.values.healthCerts === '' ? '-' : r.values.healthCerts
   ])
-  const commSummaryRows = COMMUNITIES.slice(0, 6).map((c) => {
+  const commSummaryRows = getVisibleCommunities().map((c) => {
     const matched = visibleRows.filter((r) => r.community === c.name)
     return [c.name, matched.length, matched.reduce((a, b) => a + Number(b.values.extGap || 0), 0), matched.filter((b) => b.values.gasAlarm === '已加装并通过测试').length]
   })
@@ -527,7 +588,7 @@ function finishWizard() {
                 <label>自动预填只读主体（主键匹配）</label>
                 <AppSelect
                   v-model="quickMarketShopUid"
-                  :options="dd.records.filter((x) => !x.deleted).map((r) => ({ value: r.uid, label: `${r.values.shopName}（${r.values.creditCode}）` }))"
+                  :options="scopedRecords.map((r) => ({ value: r.uid, label: `${r.values.shopName}（${r.values.creditCode}）` }))"
                 />
               </div>
               <div class="form-field">
@@ -579,7 +640,7 @@ function finishWizard() {
             </thead>
             <tbody>
               <tr
-                v-for="r in dd.records.filter((x) => !x.deleted)"
+                v-for="r in scopedRecords"
                 :key="r.uid"
                 :class="{ 'row-pulse': pulsedUid === r.uid }"
               >
@@ -828,7 +889,7 @@ function finishWizard() {
         </button>
       </div>
       <div class="panel-body" style="display: grid; gap: 12px">
-        <div v-for="item in dd.verifyBatch.items" :key="item.uid" class="diff-card" :class="{ del: item.op === '标记删除' }">
+        <div v-for="item in scopedVerifyItems" :key="item.uid" class="diff-card" :class="{ del: item.op === '标记删除' }">
           <div class="dc-head">
             <label style="display: inline-flex; align-items: center; gap: 7px; font-weight: 700">
               <input v-model="item.selected" type="checkbox" :disabled="dd.verifyBatch.committed" />
@@ -871,7 +932,7 @@ function finishWizard() {
         <span><strong>当前行级权限策略：</strong>专职网格员仅可查阅本人经办记录，社区及街道管理员按辖区授权范围查阅</span>
         <div style="display: flex; gap: 6px; flex-wrap: wrap">
           <button
-            v-for="r in ROLES"
+            v-for="r in dataDirectRoles"
             :key="r.id"
             type="button"
             class="btn sm"
