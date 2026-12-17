@@ -2649,6 +2649,29 @@ function syncCanonicalMetrics(state) {
   return state
 }
 
+// 演示数据按此“最后业务时刻”编排。加载时把全部 YYYY-MM-DD 日期按整天平移，
+// 让最新动态始终落在当天（未到该时刻则为前一天），先后顺序与超时关系保持不变
+const DEMO_SEED_LAST_ACTIVITY = '2026-11-19 18:40'
+
+function alignDemoDates(state) {
+  const anchor = state.demoDateAnchor || DEMO_SEED_LAST_ACTIVITY
+  const anchorMs = new Date(anchor.replace(' ', 'T')).getTime()
+  const days = Math.floor((Date.now() - anchorMs) / 86400000)
+  if (!Number.isFinite(days) || days <= 0) {
+    state.demoDateAnchor = anchor
+    return state
+  }
+  const pad = (n) => String(n).padStart(2, '0')
+  const shiftDay = (y, m, d) => {
+    const dt = new Date(Number(y), Number(m) - 1, Number(d) + days)
+    return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`
+  }
+  const json = JSON.stringify(state).replace(/\b(20\d{2})-(\d{2})-(\d{2})\b/g, (_, y, m, d) => shiftDay(y, m, d))
+  const next = JSON.parse(json)
+  next.demoDateAnchor = `${shiftDay(...anchor.slice(0, 10).split('-'))}${anchor.slice(10)}`
+  return next
+}
+
 function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
@@ -2729,13 +2752,13 @@ function loadState() {
           })
         }
         parsed.loggedIn = hasSessionAuth()
-        return syncCanonicalMetrics(parsed)
+        return syncCanonicalMetrics(alignDemoDates(parsed))
       }
     }
   } catch {
     // ignore corrupted cache
   }
-  return syncCanonicalMetrics(createInitialState())
+  return syncCanonicalMetrics(alignDemoDates(createInitialState()))
 }
 
 export const store = reactive(loadState())
@@ -2999,7 +3022,7 @@ export function addPatrolStaff({ staff, community, grid }) {
 
 export function resetDemoData() {
   const keepLogin = store.loggedIn
-  const fresh = createInitialState()
+  const fresh = alignDemoDates(createInitialState())
   Object.keys(fresh).forEach((k) => {
     store[k] = fresh[k]
   })
