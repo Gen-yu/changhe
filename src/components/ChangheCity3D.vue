@@ -210,6 +210,12 @@ const TIME_PHASES = [
 const activeHover = computed(() => props.hoveredCommunity || hoveredLocal.value)
 watch(hoveredLocal, (name) => emit('hover-community', name || ''))
 
+// 社区边界统一中性色；贴地铺色按状态等级 0-3 递增透明度（0 级不铺色）
+const ZONE_BORDER_NEUTRAL = { day: '#9a8c82', night: '#7f8ea3' }
+const ZONE_FILL_OPACITY = [0, 0.06, 0.11, 0.17]
+// 驾驶舱辖区外淡出强度（楼群与地表共用），按日/夜插值
+const OUTSIDE_FADE = { day: 0.5, night: 0.58 }
+
 const SLICE_PALETTES = {
   overview: {
     title: '全域总览 · 实时运行态势',
@@ -367,6 +373,7 @@ let imageryMat = null
 let outerTubeMat = null
 let outerGlowMat = null
 let boundaryCurtainMat = null
+let outsideMaskMat = null
 let compassDiscMat = null
 let skyDomeMesh = null
 let skyDomeMat = null
@@ -376,6 +383,7 @@ let hqRings = []
 let dynamicTimeMats = []
 let arcParticles = []
 let alertRings = []
+let selPulseRings = []
 let pickableDynamicTargets = []
 const zoneEntries = new Map() // name -> { polyXZ, centerXZ, borderMat, fillMesh, fillMat, selTubeMesh, selTubeMat, community }
 
@@ -396,8 +404,12 @@ const _followGoalPos = new THREE.Vector3()
 const _followGoalLook = new THREE.Vector3()
 
 // 常驻复用的单栋选中/悬停/单层亮带材质，避免反复分配释放
-const selOutlineTopMat = new THREE.MeshBasicMaterial({ color: 0xe63946, transparent: true, opacity: 0.96 })
-const selOutlineBaseMat = new THREE.MeshBasicMaterial({ color: 0xe63946, transparent: true, opacity: 0.72 })
+// 选中描边关闭深度测试：被前排高楼遮挡时仍能透出轮廓
+const selOutlineTopMat = new THREE.MeshBasicMaterial({ color: 0xe63946, transparent: true, opacity: 0.96, depthTest: false })
+const selOutlineBaseMat = new THREE.MeshBasicMaterial({ color: 0xe63946, transparent: true, opacity: 0.72, depthTest: false })
+// 选中楼“透视剪影”与底部脉冲光圈
+const selGhostMat = new THREE.MeshBasicMaterial({ color: 0xe63946, transparent: true, opacity: 0.2, depthTest: false, depthWrite: false })
+const selPulseRingGeo = new THREE.RingGeometry(0.92, 1, 64)
 const hovOutlineTopMat = new THREE.MeshBasicMaterial({ color: 0xd99b38, transparent: true, opacity: 0.96 })
 const hovOutlineBaseMat = new THREE.MeshBasicMaterial({ color: 0xd99b38, transparent: true, opacity: 0.72 })
 const floorBandRingMat = new THREE.MeshBasicMaterial({ color: 0xf4c97a, transparent: true, opacity: 0.96 })
@@ -460,6 +472,9 @@ const bldgUniforms = {
   uOuterBottomCol: { value: new THREE.Color('#dde4ec') },
   uOuterTopCol: { value: new THREE.Color('#f2f5f9') },
   uOuterRoofCol: { value: new THREE.Color('#f7f9fc') },
+  // 驾驶舱模式下把辖区外楼群向背景色淡出，突出长河街道本体
+  uOuterFade: { value: 0 },
+  uOuterFadeCol: { value: new THREE.Color('#ece6dc') },
   uBldgColorTex: { value: bldgColorTex },
   uUseSemantic: { value: 0 },
   // 楼栋电影级聚光压暗与精确单层亮带
@@ -955,6 +970,10 @@ function createAmapBuildingMaterial(isInner) {
     shader.uniforms.uStreetDetail = bldgUniforms.uStreetDetail
     shader.uniforms.uTime = bldgUniforms.uTime
     shader.uniforms.uFocusActive = bldgUniforms.uFocusActive
+    if (!isInner) {
+      shader.uniforms.uOuterFade = bldgUniforms.uOuterFade
+      shader.uniforms.uOuterFadeCol = bldgUniforms.uOuterFadeCol
+    }
     if (isInner) {
       shader.uniforms.uBldgColorTex = bldgUniforms.uBldgColorTex
       shader.uniforms.uUseSemantic = bldgUniforms.uUseSemantic
@@ -1016,6 +1035,7 @@ function createAmapBuildingMaterial(isInner) {
       uniform float uStreetDetail;
       uniform float uTime;
       uniform float uFocusActive;
+      ${isInner ? '' : 'uniform float uOuterFade;\n      uniform vec3 uOuterFadeCol;'}
       ${isInner ? 'uniform sampler2D uBldgColorTex;\n      uniform float uUseSemantic;\n      uniform float uFocusBldgId;\n      uniform float uFloorBandActive;\n      uniform float uFloorBandY;\n      uniform float uFloorBandHalfH;\n      uniform vec3 uFloorBandCol;' : ''}
       uniform float uWaveRadius;
       uniform float uWaveActive;
@@ -1073,9 +1093,10 @@ function createAmapBuildingMaterial(isInner) {
          bool isFocusTarget = abs(vBldgId - uFocusBldgId) < 0.5;
          bool isEmgHighlight = (uUseSemantic > 0.5 && semSample.a > 0.72);
          if (isFocusTarget) {
-           baseCol *= mix(1.0, 1.14, uFocusActive);
+           // 选中楼体染上与描边一致的强调红，和周边灰白楼群拉开
+           baseCol = mix(baseCol * mix(1.0, 1.1, uFocusActive), vec3(0.902, 0.224, 0.275), 0.3 * uFocusActive);
          } else if (!isEmgHighlight) {
-           float dimF = mix(1.0, mix(0.64, 0.38, clamp(uNight, 0.0, 1.0)), uFocusActive);
+           float dimF = mix(1.0, mix(0.56, 0.34, clamp(uNight, 0.0, 1.0)), uFocusActive);
            float lum = dot(baseCol, vec3(0.299, 0.587, 0.114));
            baseCol = mix(vec3(lum), baseCol, 1.0 - 0.35 * uFocusActive) * dimF;
          }
@@ -1112,6 +1133,13 @@ function createAmapBuildingMaterial(isInner) {
        }
        diffuseColor.rgb = baseCol;`
     )
+
+    if (!isInner) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <fog_fragment>',
+        '#include <fog_fragment>\n       gl_FragColor.rgb = mix(gl_FragColor.rgb, uOuterFadeCol, uOuterFade);'
+      )
+    }
 
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <emissivemap_fragment>',
@@ -1189,7 +1217,7 @@ function createAmapBuildingMaterial(isInner) {
        }`
     )
   }
-  mat.customProgramCacheKey = () => `amap-3d-bldg-v3-${isInner ? 'in' : 'out'}`
+  mat.customProgramCacheKey = () => `amap-3d-bldg-v4-${isInner ? 'in' : 'out'}`
   return mat
 }
 
@@ -1868,6 +1896,14 @@ function applyAtmosphereSnapshot(atmo, opts = {}) {
   bldgUniforms.uOuterTopCol.value.copy(atmo.outerTop)
   bldgUniforms.uOuterRoofCol.value.copy(atmo.outerRoof)
   bldgUniforms.uWaveColor.value.copy(atmo.waveCol)
+  // 驾驶舱：辖区外楼群与地表一起向背景色淡出（夜景稍强，避免外围灯火抢主体）
+  const outerFade = props.mode === 'cockpit' ? THREE.MathUtils.lerp(OUTSIDE_FADE.day, OUTSIDE_FADE.night, atmo.nightFactor) : 0
+  bldgUniforms.uOuterFadeCol.value.copy(atmo.bg)
+  bldgUniforms.uOuterFade.value = outerFade
+  if (outsideMaskMat) {
+    outsideMaskMat.color.copy(atmo.bg)
+    outsideMaskMat.opacity = outerFade
+  }
 
   targetEdgeInOp = atmo.edgeInOp
   targetEdgeOutOp = atmo.edgeOutOp
@@ -2041,6 +2077,40 @@ async function buildAmap3DCity(precomputedGeos = null, yieldFn = null) {
                        mix(surfaceGrain(cell + vec2(0,1)), surfaceGrain(cell + vec2(1,1)), blend.x), blend.y);
           }`)
         .replace('#include <map_fragment>', `#include <map_fragment>
+          // 近景时底图被放大，烘焙的路名、小区名（含白色描边）会糊成大字并与立体标签重复：
+          // 按“每个纹素占几个屏幕像素”渐入；取外圈 16 个采样里最接近平均亮度的作为底色，
+          // 只替换与外圈几乎不相似的孤立像素（文字笔画与描边），大片色块的边缘因外圈多数相似而保留
+          #ifdef USE_MAP
+          if (uCorrection.x > 0.5) {
+            vec2 texSz = vec2(textureSize(map, 0));
+            vec2 dTex = fwidth(vMapUv * texSz);
+            float labelFade = smoothstep(0.6, 1.0, 1.0 / max(max(dTex.x, dTex.y), 1e-4));
+            if (labelFade > 0.01) {
+              vec3 c0 = diffuseColor.rgb;
+              vec3 lumW = vec3(0.299, 0.587, 0.114);
+              vec3 ring[16];
+              float meanL = 0.0;
+              float similar = 0.0;
+              for (int i = 0; i < 16; i++) {
+                float ang = float(i) * 0.785398 + (i >= 8 ? 0.392699 : 0.0);
+                float rad = i >= 8 ? 4.0 : 2.5;
+                vec3 sc = texture2D(map, vMapUv + vec2(cos(ang), sin(ang)) * rad / texSz).rgb;
+                ring[i] = sc;
+                meanL += dot(sc, lumW);
+                similar += step(distance(sc, c0), 0.045);
+              }
+              meanL /= 16.0;
+              vec3 bg = ring[0];
+              float bestD = 9.0;
+              for (int i = 0; i < 16; i++) {
+                float d = abs(dot(ring[i], lumW) - meanL);
+                if (d < bestD) { bestD = d; bg = ring[i]; }
+              }
+              float textMask = (1.0 - smoothstep(1.5, 3.5, similar)) * smoothstep(0.03, 0.09, distance(c0, bg));
+              diffuseColor.rgb = mix(c0, bg, textMask * labelFade);
+            }
+          }
+          #endif
           vec3 mask = texture2D(uShore, vMapUv).rgb;
           vec3 dayLand = mix(vec3(.86,.84,.78), vec3(.23,.39,.24), mask.b);
           vec3 nightLand = mix(vec3(.033,.045,.061), vec3(.027,.060,.048), mask.b);
@@ -2154,6 +2224,36 @@ async function buildCommunityOverlays(yieldFn = null) {
   boundaryCurtainMat = createBoundaryCurtainMaterial(0xe63946, 0xf4c97a)
   outerGlowMat = null
   overlayGroup.add(new THREE.Mesh(buildBoundaryCurtainGeometry(outerCurve, 280, 10.5), boundaryCurtainMat))
+
+  // 辖区外贴地淡出罩：大矩形挖去街道边界，压在地表与水面之上、楼体之下（颜色和强度随时辰在大气更新里同步）
+  outsideMaskMat = null
+  if (props.mode === 'cockpit') {
+    const maskShape = new THREE.Shape()
+    const R = 2400
+    maskShape.moveTo(-R, -R)
+    maskShape.lineTo(R, -R)
+    maskShape.lineTo(R, R)
+    maskShape.lineTo(-R, R)
+    maskShape.closePath()
+    const hole = new THREE.Path()
+    outerPts.forEach((p, idx) => {
+      if (idx === 0) hole.moveTo(p.x, -p.z)
+      else hole.lineTo(p.x, -p.z)
+    })
+    hole.closePath()
+    maskShape.holes.push(hole)
+    outsideMaskMat = new THREE.MeshBasicMaterial({
+      color: scene.background?.isColor ? scene.background : new THREE.Color('#ece6dc'),
+      transparent: true,
+      opacity: bldgUniforms.uOuterFade.value,
+      depthWrite: false,
+      fog: false
+    })
+    const maskMesh = new THREE.Mesh(new THREE.ShapeGeometry(maskShape), outsideMaskMat)
+    maskMesh.rotation.x = -Math.PI / 2
+    maskMesh.position.y = 0.1
+    overlayGroup.add(maskMesh)
+  }
   if (yieldFn) await yieldFn()
   if (isDisposed || !scene) return
 
@@ -2694,18 +2794,15 @@ function updateBuildingSemanticTexture() {
         } else {
           const rt = commRtMap?.get(b.community)
           const lv = rt ? rt.level : 0
+          // 社区运行状态由贴地整片铺色表达；楼体只给隐患楼、地标与公共设施着色，不再按序号抽样撒色
           if (lv === 3) {
             if (b.baseHazard || b.isLandmark || b.category === 'public') setBasePx(i, 190, 24, 93, 0.78)
-            else if (b.category === 'commercial' || b.category === 'district' || i % 4 === 0) setBasePx(i, 214, 72, 132, 0.50)
           } else if (lv === 2) {
             if (b.baseHazard || b.isLandmark || b.category === 'public') setBasePx(i, 147, 51, 234, 0.74)
-            else if (b.category === 'commercial' || i % 5 === 0) setBasePx(i, 168, 96, 236, 0.46)
           } else if (lv === 1) {
             if (b.baseHazard || b.isLandmark || b.category === 'public') setBasePx(i, 99, 102, 241, 0.70)
-            else if (b.category === 'commercial' || i % 6 === 0) setBasePx(i, 124, 130, 242, 0.44)
           } else {
             if (b.isLandmark || b.category === 'public') setBasePx(i, 13, 148, 136, 0.64)
-            else if (b.floors >= 14 && i % 4 === 0) setBasePx(i, 45, 168, 156, 0.40)
           }
         }
       }
@@ -2826,6 +2923,7 @@ function rebuildSelectedOutline() {
     scene.remove(selectedOutlineGroup)
     selectedOutlineGroup = null
   }
+  selPulseRings = []
   if (!buildingIndexRef) {
     focusTargetFactor = 0
     bldgUniforms.uFocusBldgId.value = -1.0
@@ -2842,8 +2940,44 @@ function rebuildSelectedOutline() {
   focusTargetFactor = 1.0
   bldgUniforms.uFocusBldgId.value = props.selectedBuildingIndex
   selectedOutlineGroup = buildSingleOutlineGroup(b, 0.46, selOutlineTopMat, selOutlineBaseMat)
+  addSelectedGhostAndPulse(selectedOutlineGroup, b)
+  selectedOutlineGroup.renderOrder = 20
+  selectedOutlineGroup.traverse((o) => { o.renderOrder = 20 })
   scene.add(selectedOutlineGroup)
   rebuildFloorBand()
+}
+
+/** 选中楼透视剪影（穿过前排遮挡可见）+ 底部两道交替扩散的脉冲光圈 */
+function addSelectedGhostAndPulse(grp, b) {
+  selPulseRings = []
+  if (!b?.pts || b.pts.length < 3) return
+  const shape = new THREE.Shape()
+  b.pts.forEach(([x, z], idx) => {
+    if (idx === 0) shape.moveTo(x, -z)
+    else shape.lineTo(x, -z)
+  })
+  shape.closePath()
+  const ghost = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: b.height + 0.2, bevelEnabled: false }), selGhostMat)
+  ghost.rotation.x = -Math.PI / 2
+  ghost.userData.sharedMat = true
+  grp.add(ghost)
+
+  let cx = 0
+  let cz = 0
+  b.pts.forEach(([x, z]) => { cx += x; cz += z })
+  cx /= b.pts.length
+  cz /= b.pts.length
+  const radius = Math.max(2.2, ...b.pts.map(([x, z]) => Math.hypot(x - cx, z - cz))) * 1.25
+  for (let i = 0; i < 2; i++) {
+    const mat = new THREE.MeshBasicMaterial({ color: 0xe63946, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false })
+    const ring = new THREE.Mesh(selPulseRingGeo, mat)
+    ring.userData.sharedGeo = true
+    ring.rotation.x = -Math.PI / 2
+    ring.position.set(cx, 0.52, cz)
+    ring.scale.setScalar(radius * (1 + i * 0.5))
+    grp.add(ring)
+    selPulseRings.push({ mesh: ring, mat, radius, phase: i * 0.5 })
+  }
 }
 
 /** 绘制单栋楼宇精确单层亮带轮廓环（跟随右侧一楼一档悬停/点选楼层同步上下滑扫） */
@@ -3228,29 +3362,34 @@ function updateZoneStyles() {
   const hov = activeHover.value
   const night = isNightScene.value
 
+  const overview = sel === '全街道'
+  const neutralBorder = getCachedThreeColor(night ? ZONE_BORDER_NEUTRAL.night : ZONE_BORDER_NEUTRAL.day)
+
   zoneEntries.forEach((entry, name) => {
     const lvl = getCommunityLevel(entry.community, props.slice)
     const col = getCachedThreeColor(pal.colors[lvl])
     const isSel = sel === name
     const isHov = hov === name
 
-    entry.borderMat.color.copy(col)
-    entry.borderMat.opacity = isSel ? 0.95 : isHov ? 0.90 : (sel === '全街道' ? 0.62 : 0.22)
-
-    // 仅使用贴地柔和光晕面 + 贴地加粗高亮边框，干净克制绝不穿楼
-    entry.fillMesh.visible = isSel || isHov
-    entry.selTubeMesh.visible = isSel || isHov
-    if (isSel) {
-      entry.fillMat.color.copy(col)
-      entry.fillMat.opacity = night ? 0.16 : 0.11
+    // 一像素细线不再显示，边界统一用中性色加粗贴地管线；选中/悬停才换成状态色
+    entry.borderMat.visible = false
+    entry.selTubeMesh.visible = true
+    if (isSel || isHov) {
       entry.selTubeMat.color.copy(col)
-      entry.selTubeMat.opacity = 0.96
-    } else if (isHov) {
-      entry.fillMat.color.copy(col)
-      entry.fillMat.opacity = night ? 0.10 : 0.07
-      entry.selTubeMat.color.copy(col)
-      entry.selTubeMat.opacity = 0.75
+      entry.selTubeMat.opacity = isSel ? 0.96 : 0.8
+    } else {
+      entry.selTubeMat.color.copy(neutralBorder)
+      entry.selTubeMat.opacity = overview ? (night ? 0.5 : 0.62) : (night ? 0.24 : 0.3)
     }
+
+    // 按状态等级整片贴地铺色：等级越高颜色越实，一眼看出哪片需要关注；选中社区时其余社区淡出
+    const tierOp = ZONE_FILL_OPACITY[lvl] * (night ? 1.35 : 1)
+    let fillOp = overview ? tierOp : tierOp * 0.35
+    if (isSel) fillOp = Math.max(tierOp, night ? 0.2 : 0.15)
+    else if (isHov) fillOp = Math.max(fillOp, night ? 0.12 : 0.09)
+    entry.fillMat.color.copy(col)
+    entry.fillMat.opacity = fillOp
+    entry.fillMesh.visible = fillOp > 0.005
   })
   staticRenderNeeded = true
 }
@@ -4396,6 +4535,11 @@ function animate(now) {
       r.mesh.scale.set(sc, sc, 1)
       r.mat.opacity = (1 - r.phase) * 0.72
     })
+    selPulseRings.forEach((r) => {
+      r.phase = (r.phase + dt * 0.55) % 1
+      r.mesh.scale.setScalar(r.radius * (0.9 + r.phase * 1.3))
+      r.mat.opacity = (1 - r.phase) * 0.7
+    })
     alertRings.forEach((r) => {
       r.phase = (r.phase + dt * 0.40) % 1
       const sc = 0.8 + r.phase * 1.65
@@ -5209,6 +5353,8 @@ onBeforeUnmount(() => {
   staffTrailMesh = staffTrailGeo = null
   selOutlineTopMat.dispose()
   selOutlineBaseMat.dispose()
+  selGhostMat.dispose()
+  selPulseRingGeo.dispose()
   hovOutlineTopMat.dispose()
   hovOutlineBaseMat.dispose()
   floorBandRingMat.dispose()
@@ -5634,7 +5780,7 @@ onBeforeUnmount(() => {
 }
 
 .c3d-load-card span {
-  font-size: 11px;
+  font-size: 12px;
   color: rgba(226, 218, 206, 0.78);
 }
 
@@ -5677,7 +5823,7 @@ onBeforeUnmount(() => {
   background: linear-gradient(135deg, rgba(184, 28, 40, 0.95), rgba(128, 16, 26, 0.96));
   border: 1.5px solid rgba(247, 217, 152, 0.9);
   color: #fff8eb;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
   box-shadow: 0 6px 20px rgba(184, 28, 40, 0.45);
@@ -5692,7 +5838,7 @@ onBeforeUnmount(() => {
   color: #7c1019;
   display: inline-grid;
   place-items: center;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 800;
 }
 
@@ -5709,7 +5855,7 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(255, 255, 255, 0.24);
   background: rgba(14, 20, 32, 0.88);
   color: #f6f2eb;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 680;
   white-space: nowrap;
   cursor: pointer;
@@ -5742,7 +5888,7 @@ onBeforeUnmount(() => {
 
 .city3d-comm-tag .tag-chip {
   font-style: normal;
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 650;
   padding-left: 4px;
   border-left: 1px solid rgba(255, 255, 255, 0.24);
@@ -5779,7 +5925,7 @@ onBeforeUnmount(() => {
   padding: 1px 5px;
   background: rgba(252, 249, 243, 0.83);
   color: #514c44;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 580;
   border-color: rgba(95, 80, 64, 0.21);
   box-shadow: none;
@@ -5793,7 +5939,7 @@ onBeforeUnmount(() => {
   padding-left: 5px;
   border-left: 1px solid currentColor;
   color: #626d65;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
   line-height: 1;
 }
@@ -5856,8 +6002,8 @@ onBeforeUnmount(() => {
   gap: 6px;
   margin-bottom: 6px;
 }
-.c3d-lg-head strong { font-size: 11px; font-weight: 700; color: var(--ck-ink); }
-.c3d-lg-head span { font-size: 10px; color: var(--ck-faint); }
+.c3d-lg-head strong { font-size: 12px; font-weight: 700; color: var(--ck-ink); }
+.c3d-lg-head span { font-size: 11px; color: var(--ck-faint); }
 
 .c3d-lg-ramp {
   display: grid;
@@ -5879,7 +6025,7 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(255, 255, 255, 0.14);
 }
 .c3d-lg-step span {
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--ck-muted);
   white-space: nowrap;
 }
@@ -5891,7 +6037,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding-top: 5px;
   border-top: var(--hair, 1px) solid var(--ck-line);
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--ck-muted);
 }
 .c3d-lg-foot span {
@@ -5908,7 +6054,7 @@ onBeforeUnmount(() => {
   color: #fff;
   display: inline-grid;
   place-items: center;
-  font-size: 8px;
+  font-size: 10px;
   font-weight: 700;
 }
 .lg-arc {
@@ -5961,7 +6107,7 @@ onBeforeUnmount(() => {
 }
 .city3d-ctrl.is-cockpit button {
   padding: 0 5.5px;
-  font-size: 10.5px;
+  font-size: 11.5px;
 }
 .c3d-time-seg {
   display: inline-flex;
@@ -5975,7 +6121,7 @@ onBeforeUnmount(() => {
   height: 22px;
   min-width: 22px;
   padding: 0 5px;
-  font-size: 10.5px;
+  font-size: 11.5px;
 }
 .city3d-ctrl.is-cockpit .c3d-time-seg button.active.is-dusk {
   background: linear-gradient(135deg, #c96a28, #e69a38);
@@ -5989,7 +6135,7 @@ onBeforeUnmount(() => {
   border-radius: calc(var(--r-control, 8px) - 2px);
   background: transparent;
   color: #5c524c;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -6026,7 +6172,7 @@ onBeforeUnmount(() => {
   background: rgba(255, 253, 249, 0.9);
   border: 1px solid rgba(60, 48, 42, 0.18);
   color: #3f3632;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   backdrop-filter: blur(10px);
   pointer-events: none;
@@ -6054,7 +6200,7 @@ onBeforeUnmount(() => {
   }
   .city3d-legend.is-cockpit:not(.is-theater) .c3d-lg-layers button {
     padding: 0 2px;
-    font-size: 9.5px;
+    font-size: 11px;
     gap: 2px;
   }
   .city3d-ctrl.is-cockpit:not(.is-theater) {
@@ -6089,7 +6235,7 @@ onBeforeUnmount(() => {
 .city3d-ctrl.is-mini button {
   height: 22px;
   padding: 0 6px;
-  font-size: 10.5px;
+  font-size: 11.5px;
 }
 
 /* 单点事件精准定位顶部地址条与浮标 */
@@ -6107,7 +6253,7 @@ onBeforeUnmount(() => {
   background: rgba(255, 253, 250, 0.94);
   border: 1px solid rgba(42, 34, 30, 0.16);
   color: #1f1a18;
-  font-size: 11px;
+  font-size: 12px;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.12);
   pointer-events: none;
 }
@@ -6130,7 +6276,7 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 .city3d-single-addr .sa-coord {
-  font-size: 10px;
+  font-size: 11px;
   color: #6b635e;
   padding-left: 6px;
   border-left: 1px solid rgba(120, 110, 100, 0.22);
@@ -6154,7 +6300,7 @@ onBeforeUnmount(() => {
   background: rgba(255, 253, 250, 0.96);
   color: #1c1818;
   border: 1.5px solid #ef4444;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 680;
   white-space: nowrap;
   box-shadow: 0 5px 16px rgba(0, 0, 0, 0.22);
@@ -6171,7 +6317,7 @@ onBeforeUnmount(() => {
 .city3d-single-tag.tone-ok .st-dot { background: #16a34a; }
 .city3d-single-tag em {
   font-style: normal;
-  font-size: 10px;
+  font-size: 11px;
   padding: 1px 5px;
   border-radius: 4px;
   background: #fee2e2;
@@ -6194,7 +6340,7 @@ onBeforeUnmount(() => {
   border: 1.5px solid #ffffff;
   background: #475569;
   color: #ffffff;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 650;
   white-space: nowrap;
   cursor: pointer;
@@ -6214,7 +6360,7 @@ onBeforeUnmount(() => {
   background: rgba(255, 255, 255, 0.22);
   display: inline-grid;
   place-items: center;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
 }
 .city3d-patrol-tag.compact .pt-num {
@@ -6246,7 +6392,7 @@ onBeforeUnmount(() => {
   border: 1.5px solid rgba(255, 255, 255, 0.9);
   background: #b81c28;
   color: #ffffff;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 650;
   white-space: nowrap;
   cursor: pointer;
@@ -6254,7 +6400,7 @@ onBeforeUnmount(() => {
 }
 .city3d-armed-tag em {
   font-style: normal;
-  font-size: 10px;
+  font-size: 11px;
   padding-left: 5px;
   border-left: 1px solid rgba(255, 255, 255, 0.32);
   color: #fde8b8;
@@ -6285,7 +6431,7 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(255, 255, 255, 0.24);
   background: rgba(16, 22, 34, 0.86);
   color: #f4efe7;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 650;
   white-space: nowrap;
   cursor: pointer;
@@ -6312,7 +6458,7 @@ onBeforeUnmount(() => {
 .city3d-ent-tag.k-landmark .ent-dot { background: #d4a348; }
 .city3d-ent-tag.k-estate {
   padding: 1.5px 6px 1.5px 4.5px;
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 560;
   border-color: rgba(255, 255, 255, 0.12);
   background: rgba(15, 20, 32, 0.56);
@@ -6381,7 +6527,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: 12.5px;
   margin-bottom: 2px;
 }
 .bldg-tip-head strong {
@@ -6392,7 +6538,7 @@ onBeforeUnmount(() => {
 }
 .bldg-tip-head em {
   font-style: normal;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 650;
   padding: 1px 5px;
   border-radius: 3px;
@@ -6406,7 +6552,7 @@ onBeforeUnmount(() => {
   color: var(--ck-danger, #dc2626);
 }
 .bldg-tip-sub {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--ck-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -6428,7 +6574,7 @@ onBeforeUnmount(() => {
   background: var(--ck-panel-solid, #181e2c);
   border: 1px solid color-mix(in srgb, #f4c97a 55%, var(--ck-border));
   color: var(--ck-ink, #f4efe7);
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 700;
   white-space: nowrap;
   box-shadow: var(--e2);
@@ -6468,7 +6614,7 @@ onBeforeUnmount(() => {
   border: 1px solid transparent;
   background: rgba(128, 148, 170, 0.10);
   color: var(--ck-muted);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -6524,7 +6670,7 @@ onBeforeUnmount(() => {
     border-radius: calc(var(--r-control, 8px) - 2px);
     background: transparent;
     color: var(--ck-muted, #5c524c);
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 650;
     white-space: nowrap;
     cursor: pointer;
@@ -6582,16 +6728,16 @@ onBeforeUnmount(() => {
     display: none;
   }
   .city3d-root.compact .city3d-comm-tag {
-    font-size: 9.5px;
+    font-size: 11px;
     padding: 1px 5px;
   }
   .city3d-root.compact .city3d-hq-tag {
-    font-size: 9.5px;
+    font-size: 11px;
     padding: 2px 6px;
   }
   .city3d-hint {
     max-width: calc(100% - 20px);
-    font-size: 10.5px;
+    font-size: 11.5px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -6600,11 +6746,11 @@ onBeforeUnmount(() => {
     display: none;
   }
   .city3d-comm-tag {
-    font-size: 10.5px;
+    font-size: 11.5px;
     padding: 2px 6px;
   }
   .city3d-hq-tag {
-    font-size: 10.5px;
+    font-size: 11.5px;
     padding: 3px 7px;
   }
 }

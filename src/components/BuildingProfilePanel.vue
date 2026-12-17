@@ -5,6 +5,7 @@ import {
   Users, Phone, Package, Flame, Droplets, CheckCircle2, MapPin, Navigation, Bell, ChevronLeft
 } from 'lucide-vue-next'
 import NativeDrawer from './NativeDrawer.vue'
+import { maskValue } from '../utils/validators'
 
 const props = defineProps({
   buildingDetail: { type: Object, default: null },
@@ -333,7 +334,7 @@ const staffToneClass = computed(() => {
           <Users :size="11" />
           <span>网格长 {{ buildingDetail.gridLead }} · {{ buildingDetail.gridStaff }}</span>
         </span>
-        <span class="bp-owner-tel num"><Phone :size="10" /> {{ buildingDetail.staffPhone }}</span>
+        <span class="bp-owner-tel num"><Phone :size="10" /> {{ maskValue('phone', buildingDetail.staffPhone) }}</span>
       </div>
     </section>
 
@@ -387,7 +388,7 @@ const staffToneClass = computed(() => {
           </div>
           <div class="bp-rd-meta">
             <span>常住 <b class="num">{{ selectedRoomObj.peopleCount }}</b> 人</span>
-            <span class="num"><Phone :size="10" style="vertical-align: -1px; margin-right: 3px" />{{ selectedRoomObj.phone }}</span>
+            <span class="num"><Phone :size="10" style="vertical-align: -1px; margin-right: 3px" />{{ maskValue('phone', selectedRoomObj.phone) }}</span>
           </div>
           <div v-if="selectedRoomObj.careTags?.length || selectedRoomObj.hazard" class="bp-rd-tags">
             <span v-for="tg in selectedRoomObj.careTags" :key="tg" class="bp-pill care">{{ tg }}</span>
@@ -596,7 +597,7 @@ const staffToneClass = computed(() => {
 
         <div class="bp-owner-bar">
           <span class="bp-owner-names"><Users :size="11" /> 社区网格长 {{ entityDetail.lead }}</span>
-          <span class="bp-owner-tel num"><Phone :size="10" /> {{ entityDetail.phone }}</span>
+          <span class="bp-owner-tel num"><Phone :size="10" /> {{ maskValue('phone', entityDetail.phone) }}</span>
         </div>
         <div class="bp-task-card">
           <span class="bp-task-label">{{ staffLiveStatus === '滞留提醒' ? `原地静止已达 ${entityDetail.stayMinutes || 35} 分钟` : '当前在办网格任务' }}</span>
@@ -669,7 +670,7 @@ const staffToneClass = computed(() => {
       <section class="bp-sec bp-scroll-sec">
         <div class="bp-owner-bar">
           <span class="bp-owner-names"><Package :size="11" /> 站长 {{ entityDetail.lead }}</span>
-          <span class="bp-owner-tel num"><Phone :size="10" /> {{ entityDetail.phone }}</span>
+          <span class="bp-owner-tel num"><Phone :size="10" /> {{ maskValue('phone', entityDetail.phone) }}</span>
         </div>
         <div class="bp-sec-head" style="margin-top: 2px">
           <span class="bp-sec-label">便民物资实时库存</span>
@@ -748,7 +749,7 @@ const staffToneClass = computed(() => {
     :open="drawerOpen && !!buildingDetail"
     variant="wide"
     :title="buildingDetail ? `${buildingDetail.title} · 立体楼栋档案` : ''"
-    :subtitle="buildingDetail ? `${buildingDetail.gridName} · 网格长 ${buildingDetail.gridLead} · 专职网格员 ${buildingDetail.gridStaff}（${buildingDetail.staffPhone}）` : ''"
+    :subtitle="buildingDetail ? `${buildingDetail.gridName} · 网格长 ${buildingDetail.gridLead} · 专职网格员 ${buildingDetail.gridStaff}（${maskValue('phone', buildingDetail.staffPhone)}）` : ''"
     @close="drawerOpen = false"
   >
     <div v-if="buildingDetail" class="bpd-body">
@@ -811,7 +812,7 @@ const staffToneClass = computed(() => {
               <div class="bpd-shop-grid">
                 <div v-for="sh in buildingDetail.profile.shops" :key="sh.id" class="bpd-shop-card" :class="{ warn: sh.hazard }">
                   <strong>{{ sh.door }} · {{ sh.name }}</strong>
-                  <span>负责人 {{ sh.owner }} · {{ sh.phone }}</span>
+                  <span>负责人 {{ sh.owner }} · {{ maskValue('phone', sh.phone) }}</span>
                   <em>{{ sh.hazard || sh.gasAlarm }}</em>
                 </div>
               </div>
@@ -836,10 +837,10 @@ const staffToneClass = computed(() => {
               </div>
               <dl class="bpd-kv">
                 <div><dt>户主姓名</dt><dd>{{ selectedRoomObj.owner }}</dd></div>
-                <div><dt>联系电话</dt><dd class="num">{{ selectedRoomObj.phone }}</dd></div>
+                <div><dt>联系电话</dt><dd class="num">{{ maskValue('phone', selectedRoomObj.phone) }}</dd></div>
                 <div><dt>常住人口</dt><dd class="num">{{ selectedRoomObj.peopleCount }} 人</dd></div>
                 <div v-if="selectedRoomObj.tenant"><dt>租住人员</dt><dd>{{ selectedRoomObj.tenant }}</dd></div>
-                <div><dt>最近核验</dt><dd class="num">{{ selectedRoomObj.lastVerify || '2026-11-18' }}（{{ selectedRoomObj.verifier || buildingDetail.gridStaff }}）</dd></div>
+                <div><dt>最近核验</dt><dd class="num">{{ selectedRoomObj.lastVerify || '待核验' }}（{{ selectedRoomObj.verifier || buildingDetail.gridStaff }}）</dd></div>
               </dl>
               <div v-if="selectedRoomObj.careTags?.length" class="bpd-tags">
                 <span v-for="tg in selectedRoomObj.careTags" :key="tg" class="bp-pill care">{{ tg }}</span>
@@ -1017,7 +1018,7 @@ const staffToneClass = computed(() => {
 }
 .bp-staff-gender {
   margin-left: 6px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--ck-muted);
 }
@@ -1031,7 +1032,7 @@ const staffToneClass = computed(() => {
   text-overflow: ellipsis;
 }
 .bp-sub {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--ck-muted);
   line-height: 1.3;
@@ -1086,13 +1087,13 @@ const staffToneClass = computed(() => {
   white-space: nowrap;
 }
 .bp-sec-note {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--ck-muted);
   white-space: nowrap;
 }
 .bp-sec-badge-bad {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--ck-danger);
   white-space: nowrap;
@@ -1110,7 +1111,7 @@ const staffToneClass = computed(() => {
   border: var(--hair) solid color-mix(in srgb, var(--primary) 26%, var(--ck-line));
   background: color-mix(in srgb, var(--primary) 8%, transparent);
   color: var(--brand-text, var(--primary));
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 650;
   line-height: 1;
   white-space: nowrap;
@@ -1139,7 +1140,7 @@ const staffToneClass = computed(() => {
   border-radius: 3px;
   background: transparent;
   color: var(--ck-muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 650;
   line-height: 1;
   cursor: pointer;
@@ -1172,7 +1173,7 @@ const staffToneClass = computed(() => {
 }
 .bp-quad-cell span {
   display: block;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--ck-muted);
   white-space: nowrap;
@@ -1187,7 +1188,7 @@ const staffToneClass = computed(() => {
   line-height: 1.1;
 }
 .bp-quad-cell strong small {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--ck-muted);
   margin-left: 1px;
@@ -1235,7 +1236,7 @@ const staffToneClass = computed(() => {
 }
 .bp-trio-cell span {
   display: block;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--ck-muted);
   white-space: nowrap;
 }
@@ -1251,7 +1252,7 @@ const staffToneClass = computed(() => {
   white-space: nowrap;
 }
 .bp-trio-cell strong small {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--ck-muted);
   margin-left: 1px;
@@ -1318,17 +1319,17 @@ const staffToneClass = computed(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   color: var(--ck-muted);
 }
 .bp-loc-coord {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--ck-faint);
   white-space: nowrap;
 }
 .bp-loc-road {
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 650;
   color: var(--ck-ink);
   white-space: nowrap;
@@ -1369,7 +1370,7 @@ const staffToneClass = computed(() => {
   border-radius: var(--r-xs);
   border: var(--hair) solid var(--ck-line);
   background: rgba(128, 148, 170, 0.06);
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ck-muted);
   min-width: 0;
 }
@@ -1407,7 +1408,7 @@ const staffToneClass = computed(() => {
   gap: 3px;
 }
 .bp-task-label {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 650;
   color: var(--ck-faint);
 }
@@ -1434,7 +1435,7 @@ const staffToneClass = computed(() => {
   gap: 6px;
 }
 .bp-fl-no {
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 650;
   color: var(--ck-faint);
   text-align: right;
@@ -1457,7 +1458,7 @@ const staffToneClass = computed(() => {
   border: var(--hair) solid var(--ck-line);
   background: var(--ck-panel-solid);
   color: var(--ck-ink);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
   transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
 }
@@ -1465,12 +1466,12 @@ const staffToneClass = computed(() => {
   border-color: color-mix(in srgb, var(--primary) 38%, var(--ck-border));
 }
 .bp-room-cell strong {
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 700;
   color: var(--ck-ink);
 }
 .bp-rm-state {
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 600;
   padding: 1px 5px;
   border-radius: 3px;
@@ -1536,7 +1537,7 @@ const staffToneClass = computed(() => {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ck-ink);
 }
 .bp-rd-top strong {
@@ -1549,7 +1550,7 @@ const staffToneClass = computed(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ck-muted);
 }
 .bp-rd-meta b {
@@ -1564,14 +1565,14 @@ const staffToneClass = computed(() => {
 }
 .bp-sm-tag {
   flex-shrink: 0;
-  font-size: 10px !important;
+  font-size: 11px !important;
   padding: 1.5px 6px !important;
   line-height: 1.35 !important;
 }
 .bp-pill {
   padding: 2px 7px;
   border-radius: var(--r-tag);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 650;
 }
 .bp-pill.care {
@@ -1612,7 +1613,7 @@ const staffToneClass = computed(() => {
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
+  font-size: 12px;
   min-width: 0;
 }
 .bp-biz-top strong {
@@ -1629,14 +1630,14 @@ const staffToneClass = computed(() => {
   font-weight: 600;
 }
 .bp-biz-top b {
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ck-muted);
   flex-shrink: 0;
 }
 .bp-biz-sub {
   display: flex;
   justify-content: space-between;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--ck-muted);
 }
 .bp-biz-sub em { font-style: normal; font-weight: 600; }
@@ -1662,7 +1663,7 @@ const staffToneClass = computed(() => {
   border: var(--hair) solid color-mix(in srgb, var(--ck-danger) 34%, var(--ck-line));
   background: color-mix(in srgb, var(--ck-danger) 7%, transparent);
   color: var(--ck-ink);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
   text-align: left;
   transition: background-color 0.14s ease, border-color 0.14s ease;
@@ -1702,7 +1703,7 @@ const staffToneClass = computed(() => {
   gap: 1px;
 }
 .bp-emg-info strong {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 650;
   color: var(--ck-ink);
   white-space: nowrap;
@@ -1710,14 +1711,14 @@ const staffToneClass = computed(() => {
   text-overflow: ellipsis;
 }
 .bp-emg-info span {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--ck-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .bp-emg-note {
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ck-muted);
   padding: 3px 7px;
   border-left: 2px solid var(--ck-accent);
@@ -1734,7 +1735,7 @@ const staffToneClass = computed(() => {
   border: var(--hair) solid color-mix(in srgb, var(--primary) 55%, transparent);
   background: var(--primary-soft);
   color: var(--brand-text, var(--primary));
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 650;
   display: inline-flex;
   align-items: center;
@@ -1765,7 +1766,7 @@ const staffToneClass = computed(() => {
   flex: 1;
   height: 32px;
   padding: 0 6px;
-  font-size: 11.5px;
+  font-size: 12.5px;
   justify-content: center;
   white-space: nowrap;
 }
@@ -1782,7 +1783,7 @@ const staffToneClass = computed(() => {
   display: none;
 }
 .bp-field-label {
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 650;
   color: var(--ck-muted);
   margin-bottom: -3px;
@@ -1798,7 +1799,7 @@ const staffToneClass = computed(() => {
   border: var(--hair) solid var(--ck-line);
   background: rgba(128, 148, 170, 0.075);
   color: var(--ck-muted);
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
   transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
@@ -1819,7 +1820,7 @@ const staffToneClass = computed(() => {
   border: var(--hair) solid var(--ck-border);
   background: var(--ck-panel-solid);
   color: var(--ck-ink);
-  font-size: 12px;
+  font-size: 13px;
   padding: 7px 9px;
   font-family: inherit;
   line-height: 1.45;
@@ -1831,7 +1832,7 @@ const staffToneClass = computed(() => {
   box-shadow: 0 0 0 2px var(--primary-soft);
 }
 .bp-create-hint {
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ck-faint);
   line-height: 1.45;
   padding: 5px 8px;
@@ -1849,12 +1850,12 @@ const staffToneClass = computed(() => {
   flex: 1;
   height: 34px;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: 13px;
   white-space: nowrap;
 }
 
 .bp-desc {
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--ck-muted);
   line-height: 1.5;
   margin: 0;
@@ -1877,11 +1878,11 @@ const staffToneClass = computed(() => {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ck-ink);
 }
 .bp-aid-name strong { font-size: 14.5px; font-weight: 700; }
-.bp-aid-name small { font-size: 10.5px; color: var(--ck-muted); font-weight: 500; }
+.bp-aid-name small { font-size: 11.5px; color: var(--ck-muted); font-weight: 500; }
 
 .bp-eco-badge {
   display: inline-flex;
@@ -1889,7 +1890,7 @@ const staffToneClass = computed(() => {
   gap: 6px;
   padding: 7px 10px;
   border-radius: var(--r-xs);
-  font-size: 12px;
+  font-size: 13px;
 }
 .bp-eco-badge.flood {
   background: color-mix(in srgb, var(--ck-run) 14%, transparent);
@@ -1978,7 +1979,7 @@ const staffToneClass = computed(() => {
   border-radius: var(--r-md);
   background: var(--sunken);
   border: 1px solid var(--line);
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-muted);
 }
 .bpd-legend span {
@@ -2013,7 +2014,7 @@ const staffToneClass = computed(() => {
   display: grid;
   grid-template-columns: 54px minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--ink-muted);
   padding: 8px 6px;
@@ -2038,7 +2039,7 @@ const staffToneClass = computed(() => {
   grid-template-columns: 54px minmax(0, 1fr);
 }
 .bpd-m-fl {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink-soft);
   padding-left: 4px;
@@ -2059,7 +2060,7 @@ const staffToneClass = computed(() => {
   border: 1px solid var(--line-strong);
   background: var(--surface);
   color: var(--ink);
-  font-size: 12px;
+  font-size: 13px;
   cursor: pointer;
   text-align: left;
   transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
@@ -2082,7 +2083,7 @@ const staffToneClass = computed(() => {
 }
 .bpd-cell em {
   font-style: normal;
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 650;
   padding: 1px 6px;
   border-radius: var(--r-tag);
@@ -2151,7 +2152,7 @@ const staffToneClass = computed(() => {
   background: var(--sunken);
   display: grid;
   gap: 4px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink);
 }
 .bpd-shop-top {
@@ -2164,12 +2165,12 @@ const staffToneClass = computed(() => {
   border-left: 3px solid var(--status-bad);
 }
 .bpd-shop-card span {
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--ink-soft);
 }
 .bpd-shop-card em {
   font-style: normal;
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--ink-muted);
 }
@@ -2182,7 +2183,7 @@ const staffToneClass = computed(() => {
   border-radius: var(--r-md);
   background: var(--sunken);
   border: 1px solid var(--line-strong);
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-soft);
 }
 .bpd-b1-row b {
@@ -2245,7 +2246,7 @@ const staffToneClass = computed(() => {
   border: 1px solid color-mix(in srgb, var(--status-bad) 30%, transparent);
   background: var(--status-bad-soft);
   color: var(--status-bad);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 650;
   display: flex;
   align-items: center;
@@ -2257,7 +2258,7 @@ const staffToneClass = computed(() => {
   gap: 6px;
 }
 .bpd-logs h5 {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--ink-muted);
 }
@@ -2266,20 +2267,20 @@ const staffToneClass = computed(() => {
   border-radius: var(--r-sm);
   background: var(--surface);
   border: 1px solid var(--line);
-  font-size: 11.5px;
+  font-size: 12.5px;
   display: grid;
   gap: 3px;
   color: var(--ink);
 }
 .bpd-log-item div {
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ink-faint);
 }
 .bpd-log-item p {
   color: var(--ink-soft);
 }
 .bpd-empty {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-soft);
   padding: 28px 10px;
   text-align: center;
@@ -2293,7 +2294,7 @@ const staffToneClass = computed(() => {
   gap: 12px;
 }
 .bpd-foot-note {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-soft);
 }
 

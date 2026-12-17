@@ -2838,11 +2838,11 @@ onBeforeUnmount(() => {
                         <circle cx="44" cy="44" r="35" fill="none" stroke="var(--chart-3)" class="ck-ring-arc" :class="{ active: hoveredPopSeg === 'teen', dimmed: hoveredPopSeg && hoveredPopSeg !== 'teen' }" :stroke-width="hoveredPopSeg === 'teen' ? 10.5 : 8" :stroke-dasharray="`${ringArcs.t} ${RING_C}`" :stroke-dashoffset="-(ringArcs.y + ringArcs.e)" transform="rotate(-90 44 44)" @mouseenter="hoveredPopSeg = 'teen'" />
                       </svg>
                       <div class="ck-ring-center">
-                        <strong class="num" style="font-size: 18px" :style="popRingCenter.color ? { color: popRingCenter.color } : null">{{ popRingCenter.pct }}<small style="font-size: 10px">%</small></strong>
-                        <span style="font-size: 10px">{{ popRingCenter.label }}</span>
+                        <strong class="num" style="font-size: 18px" :style="popRingCenter.color ? { color: popRingCenter.color } : null">{{ popRingCenter.pct }}<small style="font-size: 11px">%</small></strong>
+                        <span style="font-size: 11px">{{ popRingCenter.label }}</span>
                       </div>
                     </div>
-                    <div class="ck-legend-list" style="gap: 4px; font-size: 11.5px" @mouseleave="hoveredPopSeg = ''">
+                    <div class="ck-legend-list" style="gap: 4px; font-size: 12.5px" @mouseleave="hoveredPopSeg = ''">
                       <div class="ck-pop-lg-row" :class="{ active: hoveredPopSeg === 'youth' }" @mouseenter="hoveredPopSeg = 'youth'"><i style="background: var(--chart-1)"></i><span>中青年</span><strong class="num">{{ shownNum(tw.youth) }}%</strong></div>
                       <div class="ck-pop-lg-row" :class="{ active: hoveredPopSeg === 'elder' }" @mouseenter="hoveredPopSeg = 'elder'"><i style="background: var(--chart-2)"></i><span>老年人</span><strong class="num">{{ shownNum(tw.elder) }}%</strong></div>
                       <div class="ck-pop-lg-row" :class="{ active: hoveredPopSeg === 'teen' }" @mouseenter="hoveredPopSeg = 'teen'"><i style="background: var(--chart-3)"></i><span>在校生</span><strong class="num">{{ shownNum(tw.teen) }}%</strong></div>
@@ -2931,10 +2931,10 @@ onBeforeUnmount(() => {
                       </svg>
                       <div class="ck-ring-center">
                         <strong class="num" style="font-size: 16px; color: var(--primary)">{{ stats.party.toLocaleString() }}</strong>
-                        <span style="font-size: 10px">在册党员</span>
+                        <span style="font-size: 11px">在册党员</span>
                       </div>
                     </div>
-                    <div class="ck-legend-list" style="gap: 4px; font-size: 11.5px">
+                    <div class="ck-legend-list" style="gap: 4px; font-size: 12.5px">
                       <div><i style="background: var(--primary)"></i><span>社区直管党员</span><strong class="num">{{ moduleData.party.pDirectPct }}%</strong></div>
                       <div><i style="background: var(--chart-4)"></i><span>两新楼宇党员</span><strong class="num">{{ moduleData.party.pBizPct }}%</strong></div>
                       <div><i style="background: var(--chart-2)"></i><span>离退休老党员</span><strong class="num">{{ moduleData.party.pRetirePct }}%</strong></div>
@@ -2978,10 +2978,10 @@ onBeforeUnmount(() => {
                       </svg>
                       <div class="ck-ring-center">
                         <strong class="num" style="font-size: 16px; color: var(--chart-4)">{{ stats.ent.toLocaleString() }}</strong>
-                        <span style="font-size: 10px">市场主体</span>
+                        <span style="font-size: 11px">市场主体</span>
                       </div>
                     </div>
-                    <div class="ck-legend-list" style="gap: 4px; font-size: 11.5px">
+                    <div class="ck-legend-list" style="gap: 4px; font-size: 12.5px">
                       <div><i style="background: var(--primary)"></i><span>规上企业</span><strong class="num">{{ stats.largeEnt }} 家</strong></div>
                       <div><i style="background: var(--chart-4)"></i><span>规下小微</span><strong class="num">{{ stats.smallEnt.toLocaleString() }} 家</strong></div>
                       <div><i style="background: var(--chart-2)"></i><span>个体工商户</span><strong class="num">{{ stats.selfBiz.toLocaleString() }} 户</strong></div>
@@ -3035,11 +3035,11 @@ onBeforeUnmount(() => {
                         <circle cx="44" cy="44" r="35" fill="none" stroke="var(--ck-warn)" :stroke-dasharray="`${moduleData.governance.govArcs.c} ${RING_C}`" :stroke-dashoffset="-(moduleData.governance.govArcs.a + moduleData.governance.govArcs.b)" stroke-width="8" transform="rotate(-90 44 44)" />
                       </svg>
                       <div class="ck-ring-center">
-                        <strong class="num" style="font-size: 16px; color: var(--chart-2)">{{ stats.hotlineOnTime }}<small style="font-size: 9px">%</small></strong>
-                        <span style="font-size: 10px">24h按期</span>
+                        <strong class="num" style="font-size: 16px; color: var(--chart-2)">{{ stats.hotlineOnTime }}<small style="font-size: 11px">%</small></strong>
+                        <span style="font-size: 11px">24h按期</span>
                       </div>
                     </div>
-                    <div class="ck-legend-list" style="gap: 4px; font-size: 11.5px">
+                    <div class="ck-legend-list" style="gap: 4px; font-size: 12.5px">
                       <div><i style="background: var(--ck-ok)"></i><span>网格自办闭环</span><strong class="num">{{ stats.selfClosed }} 件</strong></div>
                       <div><i style="background: var(--chart-2)"></i><span>12345 热线办结</span><strong class="num">{{ stats.hotline12345 }} 件</strong></div>
                       <div><i style="background: var(--ck-warn)"></i><span>协同在办事项</span><strong class="num">{{ stats.openEvents.length }} 件</strong></div>
@@ -3082,11 +3082,11 @@ onBeforeUnmount(() => {
                         <circle cx="44" cy="44" r="35" fill="none" stroke="var(--ck-danger)" :stroke-dasharray="`${moduleData.safety.safetyArcs.c} ${RING_C}`" :stroke-dashoffset="-(moduleData.safety.safetyArcs.a + moduleData.safety.safetyArcs.b)" stroke-width="8" transform="rotate(-90 44 44)" />
                       </svg>
                       <div class="ck-ring-center">
-                        <strong class="num" style="font-size: 16px; color: var(--ck-ok)">{{ stats.fixRate }}<small style="font-size: 9px">%</small></strong>
-                        <span style="font-size: 10px">销号率</span>
+                        <strong class="num" style="font-size: 16px; color: var(--ck-ok)">{{ stats.fixRate }}<small style="font-size: 11px">%</small></strong>
+                        <span style="font-size: 11px">销号率</span>
                       </div>
                     </div>
-                    <div class="ck-legend-list" style="gap: 4px; font-size: 11.5px">
+                    <div class="ck-legend-list" style="gap: 4px; font-size: 12.5px">
                       <div><i style="background: var(--ck-ok)"></i><span>已整改销号</span><strong class="num">{{ stats.fixed }} 处</strong></div>
                       <div><i style="background: var(--ck-warn)"></i><span>限期整改中</span><strong class="num">{{ stats.openHazards }} 处</strong></div>
                       <div><i style="background: var(--ck-danger)"></i><span>街道督办社区</span><strong class="num">{{ stats.healthCounts.bad }} 个</strong></div>
@@ -4159,14 +4159,14 @@ onBeforeUnmount(() => {
     gap: 5px;
   }
   .ck-title-text {
-    font-size: 12px;
+    font-size: 13px;
     letter-spacing: 0;
   }
   .ck-tight-title > :not(.ck-title-plaque) {
-    font-size: 11px;
+    font-size: 12px;
   }
   .ck-tight-block .ck-block-label {
-    font-size: 12px;
+    font-size: 13px;
     letter-spacing: 0;
   }
 }
@@ -4175,7 +4175,7 @@ onBeforeUnmount(() => {
   border: 0;
   background: transparent;
   padding: 0;
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--ck-accent);
   cursor: pointer;
@@ -4200,7 +4200,7 @@ onBeforeUnmount(() => {
   margin-top: 3px;
   padding-top: 4px;
   border-top: var(--hair) solid var(--ck-line);
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ck-faint);
   justify-content: space-between;
 }
@@ -4247,7 +4247,7 @@ onBeforeUnmount(() => {
 }
 .ck-quad-cell span {
   display: block;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--ck-muted);
   white-space: nowrap;
 }
@@ -4262,7 +4262,7 @@ onBeforeUnmount(() => {
 .ck-bar-caption {
   display: flex;
   justify-content: space-between;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ck-muted);
 }
 .ck-bar-caption span {
@@ -4335,7 +4335,7 @@ button.ck-mini-stat:hover {
 }
 .ck-mini-stat span {
   display: block;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--ck-muted);
   white-space: nowrap;
 }
@@ -4348,7 +4348,7 @@ button.ck-mini-stat:hover {
   line-height: 1.15;
 }
 .ck-mini-stat strong small {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--ck-muted);
   margin-left: 1px;
@@ -4368,7 +4368,7 @@ button.ck-mini-stat:hover {
   grid-template-columns: 44px minmax(0, 1fr) minmax(54px, auto);
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ck-muted);
   text-align: left;
   transition: background var(--d-fade) ease;
@@ -4391,13 +4391,13 @@ button.ck-mini-stat:hover {
 }
 
 .ck-note-p {
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--ck-muted);
   line-height: 1.5;
 }
 
 .ck-accent-pill {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--ck-accent);
 }
@@ -4440,7 +4440,7 @@ button.ck-mini-stat:hover {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 11px;
+  font-size: 12px;
 }
 .ck-direct-top span {
   flex: 1;
@@ -4544,7 +4544,7 @@ button.ck-mini-stat:hover {
   border-radius: var(--r-tag);
   background: color-mix(in srgb, var(--ck-ok) 14%, transparent);
   color: var(--ck-ok);
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 700;
 }
 .ck-empty-body {
@@ -4553,7 +4553,7 @@ button.ck-mini-stat:hover {
   gap: 1px;
 }
 .ck-empty-body strong {
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 680;
   color: var(--ck-ink);
   white-space: nowrap;
@@ -4561,7 +4561,7 @@ button.ck-mini-stat:hover {
   text-overflow: ellipsis;
 }
 .ck-empty-body span {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--ck-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -4581,10 +4581,10 @@ button.ck-mini-stat:hover {
   padding: 6px 8px !important;
 }
 .ck-live-compact .ck-live-title {
-  font-size: 12px !important;
+  font-size: 13px !important;
 }
 .ck-live-compact .ck-live-sub {
-  font-size: 10.5px !important;
+  font-size: 11.5px !important;
 }
 
 .ck-sub-tabs {
@@ -4598,7 +4598,7 @@ button.ck-mini-stat:hover {
   border: 0;
   background: transparent;
   color: var(--ck-muted);
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 650;
   padding: 2px 8px;
   border-radius: 3px;
@@ -4622,7 +4622,7 @@ button.ck-mini-stat:hover {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ck-muted);
   margin-bottom: 2px;
 }
@@ -4636,7 +4636,7 @@ button.ck-mini-stat:hover {
   font-weight: 650;
 }
 .ck-police-item p {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ck-ink);
   line-height: 1.4;
   display: -webkit-box;
@@ -4680,7 +4680,7 @@ button.ck-mini-stat:hover {
   }
   .ck-14-strip .ck-comm-mini strong,
   .c14-name {
-    font-size: 10.5px;
+    font-size: 11.5px;
     letter-spacing: -0.02em;
   }
 }
@@ -4688,7 +4688,7 @@ button.ck-mini-stat:hover {
 @media (max-width: 1320px) {
   .ck-14-strip .ck-comm-mini strong,
   .c14-name {
-    font-size: 10px;
+    font-size: 11px;
   }
   .c14-dot {
     width: 5px;
@@ -4731,7 +4731,7 @@ button.ck-mini-stat:hover {
   padding: 5px 8px;
   border-radius: var(--r-xs);
   background: color-mix(in srgb, var(--primary) 5%, var(--ck-panel-solid));
-  font-size: 11px;
+  font-size: 12px;
   text-align: left;
   cursor: pointer;
   transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
@@ -4790,7 +4790,7 @@ button.ck-mini-stat:hover {
   gap: 1px;
 }
 .ck-bldg-main strong {
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 700;
   color: var(--ck-ink);
   white-space: nowrap;
@@ -4798,7 +4798,7 @@ button.ck-mini-stat:hover {
   text-overflow: ellipsis;
 }
 .ck-bldg-main small {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--ck-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -4811,11 +4811,11 @@ button.ck-mini-stat:hover {
   gap: 1px;
 }
 .ck-bldg-kpi b {
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--chart-4);
 }
 .ck-bldg-kpi span {
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--ck-muted);
 }
 .ck-watch-item {
@@ -4841,12 +4841,12 @@ button.ck-mini-stat:hover {
   gap: 6px;
 }
 .ck-watch-top strong {
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 700;
   color: var(--ck-ink);
 }
 .ck-watch-item small {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--ck-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -4863,7 +4863,7 @@ button.ck-mini-stat:hover {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--cell-tone) 26%, transparent) inset;
 }
 .ck-quad-cell strong small {
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 600;
   margin-left: 1px;
   opacity: 0.8;
@@ -4879,7 +4879,7 @@ button.ck-mini-stat:hover {
   border: 1px solid color-mix(in srgb, var(--chart-4) 42%, var(--ck-border));
   background: color-mix(in srgb, var(--chart-4) 10%, transparent);
   color: var(--ck-ink);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
   transition: border-color 0.18s ease, background 0.18s ease;
 }
@@ -4889,7 +4889,7 @@ button.ck-mini-stat:hover {
   background: color-mix(in srgb, var(--chart-4) 18%, transparent);
 }
 .ck-ind-tag {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   padding: 1px 5px;
   border-radius: 4px;
@@ -4903,14 +4903,14 @@ button.ck-mini-stat:hover {
 }
 .ck-ind-banner b {
   margin-left: auto;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--chart-4);
   white-space: nowrap;
 }
 .ck-src-chip {
   display: inline-block;
   font-style: normal;
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 700;
   padding: 0 4px;
   margin-right: 4px;
@@ -4938,13 +4938,13 @@ button.ck-mini-stat:hover {
 }
 
 .ck-14-strip .ck-comm-mini.is-all-anchor span {
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 700;
   color: var(--ck-ink);
 }
 
 .ck-14-strip .ck-comm-mini strong {
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 700;
   line-height: 1.15;
   white-space: nowrap;
@@ -4956,7 +4956,7 @@ button.ck-mini-stat:hover {
   align-items: center;
   justify-content: center;
   gap: 3px;
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 650;
   color: var(--ck-ink);
   line-height: 1.15;
@@ -4991,7 +4991,7 @@ button.ck-mini-stat:hover {
   border-radius: calc(var(--r-control) - 2px);
   background: transparent;
   color: var(--ck-muted);
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 600;
   white-space: nowrap;
   transition: background-color var(--d-fade) ease, color var(--d-fade) ease;
@@ -5098,7 +5098,7 @@ button.ck-mini-stat:hover {
 }
 
 .ck-kpi-label {
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 650;
   color: color-mix(in srgb, var(--kpi-tone, var(--primary)) 32%, var(--ck-ink));
   white-space: nowrap;
@@ -5129,7 +5129,7 @@ button.ck-mini-stat:hover {
 }
 
 .ck-kpi-val small {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 550;
   color: var(--ck-muted);
   margin-left: 2px;
@@ -5139,7 +5139,7 @@ button.ck-mini-stat:hover {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ck-muted);
   line-height: 1.25;
   white-space: nowrap;
@@ -5162,13 +5162,13 @@ button.ck-mini-stat:hover {
     height: 17px;
   }
   .ck-kpi-label {
-    font-size: 11px;
+    font-size: 12px;
   }
   .ck-kpi-val {
     font-size: 17px;
   }
   .ck-kpi-sub {
-    font-size: 10px;
+    font-size: 11px;
   }
 }
 
@@ -5192,7 +5192,7 @@ button.ck-mini-stat:hover {
   border-radius: var(--r-tag);
   background: var(--primary-soft);
   color: var(--brand-text, var(--primary));
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -5200,7 +5200,7 @@ button.ck-mini-stat:hover {
 .ck-brief-text {
   flex: 1;
   min-width: 0;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ck-ink);
   white-space: nowrap;
   overflow: hidden;
@@ -5214,7 +5214,7 @@ button.ck-mini-stat:hover {
   gap: 8px;
   padding-left: 8px;
   border-left: var(--hair) solid var(--ck-line);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ck-muted);
   white-space: nowrap;
 }
@@ -5236,7 +5236,7 @@ button.ck-mini-stat:hover {
   border: var(--hair) solid var(--primary);
   background: var(--primary-soft);
   color: var(--brand-text, var(--primary));
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 650;
   white-space: nowrap;
 }
@@ -5260,7 +5260,7 @@ button.ck-mini-stat:hover {
     padding: 0 8px;
   }
   .ck-brief-text {
-    font-size: 11.5px;
+    font-size: 12.5px;
   }
 }
 
@@ -5281,20 +5281,20 @@ button.ck-mini-stat:hover {
   gap: 1px;
 }
 .ck-emg-mini strong {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ck-ink);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .ck-emg-mini span {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--ck-muted);
 }
 
 /* ── 列表选中态 / 时限进度 / 空态 ── */
 .ck-title-count {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ck-danger);
 }
 .ck-dispatch-trio {
@@ -5336,7 +5336,7 @@ button.ck-mini-stat:hover {
 .ck-empty {
   padding: 14px 0;
   text-align: center;
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--ck-faint);
 }
 
@@ -5381,7 +5381,7 @@ button.ck-mini-stat:hover {
   color: var(--ck-ink);
 }
 .ck-ev-meta {
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--ck-muted);
   word-break: break-word;
 }
@@ -5394,7 +5394,7 @@ button.ck-mini-stat:hover {
   padding: 1px 6px;
   border-radius: var(--r-tag);
   background: rgba(128, 148, 170, 0.1);
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ck-muted);
   line-height: 1.45;
   word-break: break-word;
@@ -5404,7 +5404,7 @@ button.ck-mini-stat:hover {
   background: color-mix(in srgb, var(--ck-danger) 10%, transparent);
 }
 .ck-ev-desc {
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--ck-muted);
   line-height: 1.55;
   margin: 0;
@@ -5417,12 +5417,12 @@ button.ck-mini-stat:hover {
   border-radius: var(--r-sm);
   border: 1px solid var(--ck-border);
   background: rgba(128, 148, 170, 0.08);
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--ck-muted);
 }
 .ck-ev-typed-box strong {
   color: var(--ck-ink);
-  font-size: 12px;
+  font-size: 13px;
 }
 .ck-ev-typed-box b {
   color: var(--ck-ok);
@@ -5450,7 +5450,7 @@ button.ck-mini-stat:hover {
   height: 30px;
   padding: 0 8px;
   gap: 4px;
-  font-size: 11.5px;
+  font-size: 12.5px;
 }
 .ck-ev-actions .ck-btn:disabled {
   opacity: 0.55;
@@ -5463,7 +5463,7 @@ button.ck-mini-stat:hover {
 .ck-preview-controls {
   position: absolute; right: clamp(325px,23vw,356px); bottom: 155px; z-index: 5; background: var(--ck-panel-solid);
 }
-.ck-preview-controls span { padding: 0 8px; color: var(--ck-muted); font-size: 11px; }
+.ck-preview-controls span { padding: 0 8px; color: var(--ck-muted); font-size: 12px; }
 .ck-narrow-panels.ck-nav-tabs,
 .ck-mobile-scope-btn,
 .ck-mobile-comm-scrim {
@@ -5533,7 +5533,7 @@ button.ck-mini-stat:hover {
   }
   .ck-head-left .ck-nav-tabs button {
     padding: 0 8px;
-    font-size: 11.5px;
+    font-size: 12.5px;
     height: 30px;
   }
   .ck-header.ck-header-center .ck-tools {
@@ -5554,7 +5554,7 @@ button.ck-mini-stat:hover {
   .ck-tools .ck-preset-trigger {
     height: 30px;
     padding: 0 8px;
-    font-size: 11.5px;
+    font-size: 12.5px;
   }
   .ck-tools .ck-btn.sq {
     width: 30px;
@@ -5622,7 +5622,7 @@ button.ck-mini-stat:hover {
     background: var(--ck-danger);
     color: #ffffff;
     font-style: normal;
-    font-size: 10.5px;
+    font-size: 11.5px;
     font-weight: 700;
     display: inline-grid;
     place-items: center;
@@ -5645,7 +5645,7 @@ button.ck-mini-stat:hover {
     border: var(--hair) solid var(--ck-border);
     background: var(--ck-panel-solid);
     color: var(--ck-ink);
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 650;
     box-shadow: var(--e2);
     white-space: nowrap;
@@ -5805,7 +5805,7 @@ button.ck-mini-stat:hover {
   }
   .ck-stage[data-panel="data"] .ck-brief-health {
     gap: 7px;
-    font-size: 10.5px;
+    font-size: 11.5px;
   }
   .ck-stage[data-panel="data"] .ck-rail-left,
   .ck-stage[data-panel="events"] .ck-rail-right {
@@ -5934,7 +5934,7 @@ button.ck-mini-stat:hover {
   }
   .ck-head-left .ck-nav-tabs button {
     padding: 0 7px;
-    font-size: 11px;
+    font-size: 12px;
   }
   .ck-preset-trigger span,
   .ck-btn-tour {
@@ -5982,7 +5982,7 @@ button.ck-mini-stat:hover {
   border: var(--hair) solid var(--ck-border);
   background: var(--ck-panel);
   color: var(--ck-muted);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   box-shadow: var(--e1), var(--ck-edge);
   cursor: pointer;
@@ -6028,7 +6028,7 @@ button.ck-mini-stat:hover {
   border-radius: 6px;
   background: transparent;
   color: var(--ck-ink, #1a1718);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   text-align: left;
   cursor: pointer;
@@ -6116,7 +6116,7 @@ button.ck-mini-stat:hover {
   padding: 0 4px;
 }
 .ck-rank-no {
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 700;
   color: var(--ck-muted);
   text-align: center;
@@ -6176,7 +6176,7 @@ button.ck-mini-stat:hover {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: 12.5px;
 }
 .ck-tl-head strong {
   color: var(--ck-ink);
@@ -6188,11 +6188,11 @@ button.ck-mini-stat:hover {
 .ck-tl-head span {
   flex-shrink: 0;
   color: var(--ck-muted);
-  font-size: 10.5px;
+  font-size: 11.5px;
 }
 .ck-timeline p {
   margin-top: 2px;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--ck-muted);
   display: -webkit-box;
@@ -6245,7 +6245,7 @@ button.ck-mini-stat:hover {
 .ck-base-seg button {
   height: 24px;
   padding: 0 7.5px;
-  font-size: 11px;
+  font-size: 12px;
 }
 .ck-fab-btn.active {
   border-color: var(--primary);
@@ -6270,7 +6270,7 @@ button.ck-mini-stat:hover {
   height: 34px;
   padding: 0 10px;
   gap: 5px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   border-radius: var(--r-control);
   border: var(--hair) solid var(--ck-border);
@@ -6291,7 +6291,7 @@ button.ck-mini-stat:hover {
 }
 .ck-op-badge {
   font-style: normal;
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 700;
   padding: 0 5px;
   height: 16px;
@@ -6319,12 +6319,12 @@ button.ck-mini-stat:hover {
     height: 30px;
     padding: 0 7px;
     gap: 4px;
-    font-size: 11px;
+    font-size: 12px;
   }
   .ck-head-left .ck-nav-tabs button {
     height: 26px;
     padding: 0 8px;
-    font-size: 11px;
+    font-size: 12px;
   }
 }
 @media (max-width: 1360px) {
@@ -6421,7 +6421,7 @@ button.ck-mini-stat:hover {
   line-height: 1;
 }
 .ck-gauge-val small {
-  font-size: 9.5px;
+  font-size: 11px;
   margin-left: 1px;
 }
 .ck-gauge-meta {
@@ -6433,7 +6433,7 @@ button.ck-mini-stat:hover {
   gap: 2px;
 }
 .ck-gauge-title {
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 700;
   color: var(--ck-ink);
 }
@@ -6452,7 +6452,7 @@ button.ck-mini-stat:hover {
   justify-content: space-between;
   gap: 6px;
   margin-bottom: 2px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--ck-muted);
 }
 .ck-trend-readout {
@@ -6594,13 +6594,13 @@ button.ck-mini-stat:hover {
   border-radius: 999px;
   background: var(--primary);
   color: var(--on-primary, #ffffff);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
 }
 .ck-tb-text {
   min-width: 0;
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--ck-ink);
   white-space: nowrap;
   overflow: hidden;
@@ -6622,7 +6622,7 @@ button.ck-mini-stat:hover {
   border-radius: 999px;
   background: transparent;
   color: var(--ck-muted);
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
@@ -6641,7 +6641,7 @@ button.ck-mini-stat:hover {
   border: var(--hair) solid var(--ck-border);
   background: rgba(128, 148, 170, 0.12);
   color: var(--ck-ink);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
@@ -7270,7 +7270,7 @@ button.ck-mini-stat:hover {
   border-radius: var(--r-xs);
   background: transparent;
   color: var(--ck-muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 550;
   line-height: 1;
   white-space: nowrap;
@@ -7288,7 +7288,7 @@ button.ck-mini-stat:hover {
 }
 .ck-staff-filter b {
   color: var(--ck-ink);
-  font-size: 12px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 .ck-staff-filter.active,
@@ -7331,7 +7331,7 @@ button.ck-mini-stat:hover {
 .ck-directory-head p {
   margin: 3px 0 0;
   color: var(--ck-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 .ck-directory-close {
   align-self: flex-start;
@@ -7360,7 +7360,7 @@ button.ck-mini-stat:hover {
   color: var(--ck-ink);
   background: transparent;
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
 }
 .ck-staff-roster {
   min-height: 0;
@@ -7397,13 +7397,13 @@ button.ck-mini-stat:hover {
 .ck-staff-identity small {
   overflow: hidden;
   color: var(--ck-muted);
-  font-size: 10.5px;
+  font-size: 11.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .ck-staff-duty {
   color: var(--staff-tone);
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 650;
   white-space: nowrap;
 }
@@ -7471,7 +7471,7 @@ button.ck-mini-stat:hover {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 12px;
+  font-size: 13px;
 }
 .ck-fc-dot {
   width: 7px;
@@ -7492,7 +7492,7 @@ button.ck-mini-stat:hover {
 }
 .ck-fc-status,
 .ck-fc-grid {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ck-muted);
   white-space: nowrap;
   flex-shrink: 0;
@@ -7504,7 +7504,7 @@ button.ck-mini-stat:hover {
   flex-shrink: 0;
 }
 .ck-fc-road {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ck-ink);
   font-weight: 560;
   white-space: nowrap;
@@ -7535,7 +7535,7 @@ button.ck-mini-stat:hover {
   border-radius: 999px;
   background: transparent;
   color: var(--ck-muted);
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 620;
   display: inline-flex;
   align-items: center;
