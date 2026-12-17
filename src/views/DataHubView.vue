@@ -1,22 +1,21 @@
 <script setup>
 import { ref, computed } from 'vue'
-import { Award, ShieldCheck, Building2, Siren, HeartHandshake, Map } from 'lucide-vue-next'
+import { useRouter } from 'vue-router'
+import { Activity, Database, ShieldCheck, Building2, Siren, HeartHandshake, Map } from 'lucide-vue-next'
 import AppShell from '../components/AppShell.vue'
 import GeoMap from '../components/GeoMap.vue'
 import ChangheCity3D from '../components/ChangheCity3D.vue'
 import DrilldownDrawer from '../components/DrilldownDrawer.vue'
 import {
-  store, COMMUNITIES, getCurrentRole, getEffectiveCommunity, getVisibleCommunities, addAuditLog
+  store, COMMUNITIES, getDutyMeta, getCurrentRole, getEffectiveCommunity, getVisibleCommunities, addAuditLog
 } from '../store/appStore'
 import {
-  buildPartyBranchDrill,
   buildSpecialGroupDrill,
-  buildElderlyDrill,
-  buildStudentsDrill,
   buildUnitResourceDrill,
   buildSafetyHazardsDrill
 } from '../utils/drilldownData'
 
+const router = useRouter()
 const role = computed(() => getCurrentRole())
 const scope = computed(() => getEffectiveCommunity())
 const visibleComms = computed(() => getVisibleCommunities())
@@ -63,13 +62,21 @@ const hub = computed(() => {
     umbrella: list.reduce((a, c) => a + c.gov.aidStation.umbrella, 0)
   }
   const evs = store.events.filter((e) => scope.value === '全街道' || e.community === scope.value)
+  const openEvs = evs.filter((e) => e.stage !== '已办结')
+  const archiveUpdates = evs.filter((e) => e.recordType === 'data_update')
   const closeRate = evs.length ? ((evs.filter((e) => e.stage === '已办结').length / evs.length) * 100).toFixed(1) : '100.0'
   const alerts = store.policeAlerts.filter((a) => scope.value === '全街道' || a.community === scope.value)
+  const ddRecords = (store.dataDirect?.records || []).filter((r) => !r.deleted && (scope.value === '全街道' || r.community === scope.value))
+  const ddActiveTasks = (store.dataDirect?.tasks || []).filter((t) => !t.expiredLocked && !t.paused)
+  const ddPendingVerify = store.dataDirect?.verifyBatch?.committed
+    ? 0
+    : (store.dataDirect?.verifyBatch?.items || []).filter((it) => !it.returned && (scope.value === '全街道' || it.community === scope.value)).length
   return {
     pop, party, honors, elderly, students, youth, malePct, special,
     keyObj, regEnt, hazards, fixed, coverage, fixRate,
     totalEnt, largeEnt, smallEnt, selfEnt, revenue, employees,
-    govPoints, govPass, aid, evs, closeRate, alerts
+    govPoints, govPass, aid, evs, openEvs, archiveUpdates, closeRate, alerts,
+    ddRecordsCount: ddRecords.length, ddActiveTasksCount: ddActiveTasks.length, ddPendingVerify
   }
 })
 
@@ -81,14 +88,8 @@ function selectComm(name) {
 function openDrill(kind, extra = '') {
   const list = visibleComms.value
   const sc = scope.value
-  if (kind === 'party') {
-    drill.value = { open: true, ...buildPartyBranchDrill(list, sc) }
-  } else if (kind === 'special') {
+  if (kind === 'special') {
     drill.value = { open: true, ...buildSpecialGroupDrill(list, sc, extra) }
-  } else if (kind === 'elderly') {
-    drill.value = { open: true, ...buildElderlyDrill(list, sc) }
-  } else if (kind === 'students') {
-    drill.value = { open: true, ...buildStudentsDrill(list, sc) }
   } else if (kind === 'economy' || kind === 'large' || kind === 'small' || kind === 'self') {
     drill.value = { open: true, ...buildUnitResourceDrill(list, sc, kind === 'economy' ? 'large' : kind) }
   } else if (kind === 'safety') {
@@ -131,7 +132,7 @@ function openDrill(kind, extra = '') {
 </script>
 
 <template>
-  <AppShell title="数据中枢" :subtitle="`${scope}实时运行监测 · 正射俯拍影像联动 · 带虚线指标均支持授权明细下钻`">
+  <AppShell title="数据中枢" :subtitle="`${scope}跨平台动态汇聚监测 · 网格实时流、一表通增量与三维沙盘联动`">
     <!-- 顶部 18 社区（17 居民 + 畅和产业）速选联动条（R13） -->
     <section class="comm-filter-strip">
       <button
@@ -156,69 +157,70 @@ function openDrill(kind, extra = '') {
       </button>
     </section>
 
-    <!-- 三栏核心中枢骨架：左党建人口 + 中俯拍影像图 + 右安监经济 -->
+    <!-- 三栏核心中枢骨架：左动态汇聚流（网格+一表通） + 中三维沙盘 + 右安监经济 -->
     <div class="hub-grid">
-      <!-- 左侧：党建园地与人口统计（R14 + R16） -->
+      <!-- 左侧：跨平台实时汇聚监测（与数据智库静态家底错位分工） -->
       <div class="hub-col">
         <section class="panel">
           <div class="panel-head">
-            <h2><Award :size="15" style="color: var(--party-red)" /> 党建园地与获得荣誉</h2>
-            <span class="tag st-party num">{{ hub.honors.length }} 项表彰</span>
+            <h2><Activity :size="15" style="color: var(--primary)" /> 网格动态与楼栋档案流</h2>
+            <button v-if="role.allowedRoutes.includes('/grid')" type="button" class="btn sm ghost" @click="router.push('/grid')">办理中心 ›</button>
           </div>
           <div class="panel-body">
             <div class="hub-stat-pair">
               <div class="hsp-box">
-                <span>在册党员人数（可下钻）</span>
-                <strong class="num drillable" style="color: var(--party-red)" @click="openDrill('party')">
-                  {{ hub.party.toLocaleString() }}<small>名</small>
-                </strong>
+                <span>在办网格事件</span>
+                <strong class="num" style="color: var(--bad)">{{ hub.openEvs.length }}<small>件</small></strong>
               </div>
               <div class="hsp-box">
-                <span>基层党支部数</span>
-                <strong class="num drillable" @click="openDrill('party')">{{ visibleComms.length * 3 }}<small>个</small></strong>
+                <span>楼栋档案实时更新</span>
+                <strong class="num" style="color: var(--ok)">{{ hub.archiveUpdates.length }}<small>条</small></strong>
               </div>
             </div>
-            <div class="honor-strip">
-              <span v-for="(h, idx) in hub.honors.slice(0, 6)" :key="idx" class="honor-chip">
-                {{ h.honor }}（{{ h.community.replace('社区', '') }}）
-              </span>
+            <div class="hub-live-list">
+              <button
+                v-for="ev in hub.evs.slice(0, 3)"
+                :key="ev.id"
+                type="button"
+                class="hub-live-row"
+                @mouseenter="hoveredAlertComm = ev.community"
+                @mouseleave="hoveredAlertComm = ''"
+                @click="role.allowedRoutes.includes('/grid') ? router.push({ path: '/grid', query: { tab: 'triage', eventId: ev.id } }) : null"
+              >
+                <div class="hlr-top">
+                  <span class="tag" :class="ev.recordType === 'data_update' ? 'st-ok' : ev.stage === '已办结' ? 'st-neutral' : 'st-warn'">
+                    {{ ev.recordType === 'data_update' ? '楼栋更新' : getDutyMeta(ev.category).short }}
+                  </span>
+                  <small class="num">{{ ev.community }} · {{ ev.stage }}</small>
+                </div>
+                <strong :title="ev.title">{{ ev.title }}</strong>
+              </button>
             </div>
           </div>
         </section>
 
         <section class="panel">
           <div class="panel-head">
-            <h2>人口结构与特殊人群</h2>
-            <span class="num" style="font-weight: 700">{{ hub.pop.toLocaleString() }} 人</span>
+            <h2><Database :size="15" style="color: var(--brand-2)" /> 一表通汇聚与重点关怀</h2>
+            <button v-if="role.allowedRoutes.includes('/data-direct')" type="button" class="btn sm ghost" @click="router.push('/data-direct')">数据直达 ›</button>
           </div>
           <div class="panel-body">
-            <div class="bar-list">
-              <div class="bar-item" title="中青年人口占比">
-                <div class="bi-head"><span>中青年群体</span><b class="num">{{ hub.youth.toLocaleString() }} 人（{{ Math.round((hub.youth / hub.pop) * 100) }}%）</b></div>
-                <div class="progress-track"><div class="progress-fill" :style="{ width: Math.round((hub.youth / hub.pop) * 100) + '%' }"></div></div>
+            <div class="hub-dd-strip">
+              <div class="hdd-cell">
+                <span>在办采集任务</span>
+                <strong class="num">{{ hub.ddActiveTasksCount }} 项</strong>
               </div>
-              <div class="bar-item clickable-bar" title="点击查看 60 岁以上重点关爱长者名册" @click="openDrill('elderly')">
-                <div class="bi-head"><span>60 岁以上长者</span><b class="num">{{ hub.elderly.toLocaleString() }} 人（{{ Math.round((hub.elderly / hub.pop) * 100) }}%）</b></div>
-                <div class="progress-track"><div class="progress-fill warn" :style="{ width: Math.round((hub.elderly / hub.pop) * 100) + '%' }"></div></div>
+              <div class="hdd-cell">
+                <span>汇聚台账主体</span>
+                <strong class="num">{{ hub.ddRecordsCount }} 条</strong>
               </div>
-              <div class="bar-item clickable-bar" title="点击查看辖区学校及在校生源台账" @click="openDrill('students')">
-                <div class="bi-head"><span>在校学生群体</span><b class="num">{{ hub.students.toLocaleString() }} 人（{{ Math.round((hub.students / hub.pop) * 100) }}%）</b></div>
-                <div class="progress-track"><div class="progress-fill ok" :style="{ width: Math.round((hub.students / hub.pop) * 100) + '%' }"></div></div>
-              </div>
-            </div>
-
-            <div class="gender-bar">
-              <div class="gb-head">
-                <span>男性 {{ hub.malePct }}%</span>
-                <span>性别比例</span>
-                <span>女性 {{ (100 - hub.malePct).toFixed(1) }}%</span>
-              </div>
-              <div class="gb-track">
-                <div class="gb-m" :style="{ width: hub.malePct + '%' }"></div>
-                <div class="gb-f" :style="{ width: (100 - hub.malePct).toFixed(1) + '%' }"></div>
+              <div class="hdd-cell">
+                <span>待核查修订</span>
+                <strong class="num" :style="{ color: hub.ddPendingVerify > 0 ? 'var(--bad)' : 'var(--ok)' }">{{ hub.ddPendingVerify }} 条</strong>
               </div>
             </div>
 
+            <div class="hub-sub-title">重点特殊群体动态建档（点击下钻名册）</div>
             <div class="special-grid" v-if="role.canViewSensitiveSpecial">
               <button type="button" class="sp-cell clickable-sp" @click="openDrill('special', '独居高龄')"><span>独居高龄</span><strong class="num">{{ hub.special.elderAlone }} 户</strong></button>
               <button type="button" class="sp-cell clickable-sp" @click="openDrill('special', '低保特困')"><span>低保特困</span><strong class="num">{{ hub.special.lowIncome }} 户</strong></button>
@@ -231,9 +233,9 @@ function openDrill(kind, extra = '') {
       </div>
 
       <section class="panel hub-map-panel">
-        <div class="panel-head">
-          <h2><Map :size="15" /> 长河街道三维沙盘与实景底图联动</h2>
-          <div class="ui-tabs" style="padding: 3px">
+        <div class="panel-head hub-map-head">
+          <h2><Map :size="15" /> 三维沙盘与底图联动</h2>
+          <div class="ui-tabs hub-map-tabs">
             <button type="button" :class="{ active: mapBase === 'city3d' }" @click="mapBase = 'city3d'">三维沙盘</button>
             <button type="button" :class="{ active: mapBase === 'gov' }" @click="mapBase = 'gov'">政务图</button>
             <button type="button" :class="{ active: mapBase === 'aerial' }" @click="mapBase = 'aerial'">卫星影像</button>
@@ -299,8 +301,8 @@ function openDrill(kind, extra = '') {
 
         <section class="panel">
           <div class="panel-head">
-            <h2><Building2 :size="15" style="color: var(--brand-2)" /> 辖区经济分析（营收与用工）</h2>
-            <button type="button" class="btn sm ghost" @click="openDrill('economy')">下钻明细 ›</button>
+            <h2><Building2 :size="15" style="color: var(--brand-2)" /> 辖区经济运行监测</h2>
+            <button type="button" class="btn sm ghost" style="flex-shrink: 0" @click="openDrill('economy')">下钻明细 ›</button>
           </div>
           <div class="panel-body">
             <div class="hub-stat-pair">
@@ -399,21 +401,22 @@ function openDrill(kind, extra = '') {
 .comm-filter-strip {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  padding: 10px 14px;
+  gap: 5px;
+  padding: 8px 12px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 8px;
 }
 
 .cf-pill {
-  height: 28px;
-  padding: 0 11px;
+  height: 26px;
+  padding: 0 9px;
   border-radius: 4px;
   border: 1px solid var(--line);
   background: var(--sunken);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .cf-pill.active {
@@ -424,7 +427,7 @@ function openDrill(kind, extra = '') {
 
 .hub-grid {
   display: grid;
-  grid-template-columns: 340px minmax(0, 1fr) 340px;
+  grid-template-columns: 330px minmax(0, 1fr) 330px;
   gap: 14px;
   align-items: stretch;
 }
@@ -439,6 +442,29 @@ function openDrill(kind, extra = '') {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
+}
+
+.hub-col > .panel {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.hub-col > .panel > .panel-head {
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+
+.hub-col > .panel > .panel-head h2 {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hub-col > .panel > .panel-head .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .hub-col > .panel:last-child {
@@ -454,7 +480,31 @@ function openDrill(kind, extra = '') {
 .hub-map-panel {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 460px;
+}
+
+.hub-map-head {
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+
+.hub-map-head h2 {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hub-map-tabs {
+  padding: 2px;
+  flex-shrink: 0;
+}
+
+.hub-map-tabs button {
+  padding: 4px 8px;
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .hub-map-wrap {
@@ -506,6 +556,97 @@ function openDrill(kind, extra = '') {
   background: #fef4e5;
   color: #9a5204;
   border: 1px solid #f5d8a8;
+}
+
+.hub-live-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  margin-top: 9px;
+}
+
+.hub-live-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  padding: 6px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--sunken);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.hub-live-row:hover {
+  border-color: var(--primary);
+  background: var(--surface);
+}
+
+.hlr-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hlr-top small {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hub-live-row strong {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hub-live-row small {
+  font-size: 11px;
+  color: var(--ink-soft);
+}
+
+.hub-dd-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  margin-bottom: 10px;
+}
+
+.hdd-cell {
+  padding: 7px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--sunken);
+}
+
+.hdd-cell span {
+  display: block;
+  font-size: 10.5px;
+  color: var(--ink-soft);
+}
+
+.hdd-cell strong {
+  font-size: 15px;
+  color: var(--ink);
+}
+
+.hub-sub-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  margin-bottom: 6px;
 }
 
 .bar-list {

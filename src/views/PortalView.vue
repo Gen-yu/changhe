@@ -3,13 +3,14 @@ import { ref, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   LayoutDashboard, Database, BookOpen, Shield, Layers, Table2,
-  Smartphone, Server, ArrowRight, AlertTriangle, Bell, Box, Map as MapIcon
+  Smartphone, Server, ArrowRight, AlertTriangle, Bell, Box, Map as MapIcon, Square, RotateCcw
 } from 'lucide-vue-next'
 import AppShell from '../components/AppShell.vue'
 import ChangheCity3D from '../components/ChangheCity3D.vue'
 import GeoMap from '../components/GeoMap.vue'
 import {
-  store, COMMUNITIES, getCurrentRole, getEffectiveCommunity, getVisibleCommunities, showToast
+  store, COMMUNITIES, GRID_DUTIES, getDutyMeta, getDutyStats, isSafetyCategory, isGovernanceCategory,
+  getCurrentRole, getEffectiveCommunity, getVisibleCommunities, showToast
 } from '../store/appStore'
 
 const router = useRouter()
@@ -18,6 +19,8 @@ const scope = computed(() => getEffectiveCommunity())
 const visibleComms = computed(() => getVisibleCommunities())
 
 const portalMapMode = ref('city3d') // city3d | gov
+const portalBoxActive = ref(false)
+const portalBoxedComms = ref([])
 const portalSlice = ref('overview')
 const PORTAL_SLICES = [
   { id: 'overview', label: '全域总览' },
@@ -26,6 +29,15 @@ const PORTAL_SLICES = [
   { id: 'governance', label: '社会治理' },
   { id: 'safety', label: '安全生产' }
 ]
+
+function togglePortalBoxSelect() {
+  if (!portalBoxActive.value) {
+    portalMapMode.value = 'gov'
+    portalBoxActive.value = true
+  } else {
+    portalBoxActive.value = false
+  }
+}
 
 const activeCommDetail = computed(() => {
   if (scope.value === '全街道') return null
@@ -38,18 +50,45 @@ function togglePortalComm(name) {
 }
 
 const totals = computed(() => {
-  const list = visibleComms.value
+  const list = portalBoxedComms.value.length
+    ? visibleComms.value.filter((c) => portalBoxedComms.value.includes(c.name))
+    : visibleComms.value
   const pop = list.reduce((a, c) => a + c.pop, 0)
   const homes = list.reduce((a, c) => a + c.housing.homes, 0)
   const ent = list.reduce((a, c) => a + c.biz.large + c.biz.small + c.biz.self, 0)
   const hazardsOpen = list.reduce((a, c) => a + (c.safety.hazards - c.safety.fixed), 0)
   const gridStaff = list.reduce((a, c) => a + c.gridStaff, 0)
-  const events = store.events.filter((e) => scope.value === '全街道' || e.community === scope.value)
+  const events = store.events.filter((e) => {
+    if (portalBoxedComms.value.length) return portalBoxedComms.value.includes(e.community)
+    return scope.value === '全街道' || e.community === scope.value
+  })
   const openEvents = events.filter((e) => e.stage !== '已办结')
-  const returnedEvents = events.filter((e) => e.stage === '待补充')
+  const returnedEvents = events.filter((e) => e.returned && e.stage !== '已办结')
   const doneRate = events.length ? ((events.filter((e) => e.stage === '已办结').length / events.length) * 100).toFixed(1) : '100.0'
   return { pop, homes, ent, hazardsOpen, gridStaff, events, openEvents, returnedEvents, doneRate }
 })
+
+const portalMapEvents = computed(() => {
+  const list = totals.value.events
+  if (portalSlice.value === 'safety') return list.filter((e) => isSafetyCategory(e.category))
+  if (portalSlice.value === 'governance') return list.filter((e) => isGovernanceCategory(e.category) || e.source === '12345热线')
+  return list
+})
+
+const showAllPortalComms = ref(false)
+const portalFocusComms = computed(() => {
+  if (showAllPortalComms.value || visibleComms.value.length <= 3) return visibleComms.value
+  const focus = visibleComms.value.filter((c) => c.health !== 'ok')
+  return focus.length ? focus : visibleComms.value.slice(0, 6)
+})
+
+const portalRecentUpdates = computed(() =>
+  totals.value.events
+    .filter((e) => e.stage === '已办结' || e.recordType === 'data_update')
+    .slice(0, 3)
+)
+
+const dutyOverview = computed(() => getDutyStats(totals.value.events))
 
 const myTasks = computed(() => {
   const sc = scope.value
@@ -63,10 +102,10 @@ const moduleCards = computed(() => {
     { path: '/cockpit', title: '综合治理驾驶舱', desc: '一屏双态全域态势、五大职责专题与 17+1 社区三维地图穿透', metric: `${visibleComms.value.length} 个社区实时`, icon: LayoutDashboard, colorVar: 'var(--primary)' },
     { path: '/party', moduleIdx: 1, title: '党的建设（含数字武装）', desc: '54 支部、3,336 党员、共驻共建荣誉与数字武装五专题工作台', metric: `${visibleComms.value.reduce((a, c) => a + c.branches.length, 0)} 个党支部`, icon: Shield, colorVar: 'var(--status-bad)' },
     { path: '/economy', moduleIdx: 2, title: '经济发展 · 产业社区', desc: '规上企业、重点楼宇一楼一档与第 18 社区畅和产业社区专题', metric: `${totals.value.ent.toLocaleString()} 家主体`, icon: Database, colorVar: 'var(--chart-4)' },
-    { path: '/governance', moduleIdx: 3, title: '社会治理', desc: '12345 热线 24h 按期率、网格自办闭环、社区体检与警网联勤', metric: `${totals.value.openEvents.length} 件在办`, icon: Layers, colorVar: 'var(--chart-3)' },
-    { path: '/safety', moduleIdx: 4, title: '安全生产', desc: '17+1 社区隐患销号督办、重点属地场所盯防与防汛防火防控', metric: `${totals.value.hazardsOpen} 处待销号`, icon: BookOpen, colorVar: 'var(--chart-1)' },
-    { path: '/grid', title: '网格治理中心（公共）', desc: '事件与 12345 闭环、轨迹防挂机、工作量打印、权责规则与立体房态', metric: `${totals.value.gridStaff} 名网格员`, icon: Smartphone, colorVar: 'var(--chart-5)' },
-    { path: '/data-direct', title: '数据直达 · 一表通（公共）', desc: '跨科室分色活页宽表、字段规则校验、红绿核查与多表导出', metric: `${myTasks.value.length} 项任务`, icon: Table2, colorVar: 'var(--chart-2)' },
+    { path: '/governance', moduleIdx: 3, title: '社会治理', desc: '矛盾纠纷化解、治安防范协管、重点人员走访（脱敏）、法治宣传与 12345 热线', metric: `${totals.value.events.filter((e) => isGovernanceCategory(e.category)).length} 件事件`, icon: Layers, colorVar: 'var(--chart-3)' },
+    { path: '/safety', moduleIdx: 4, title: '安全生产', desc: '消防、交通、市场、人身四大类公共安全隐患排查销号与重点场所盯防', metric: `${totals.value.hazardsOpen} 处待销号`, icon: BookOpen, colorVar: 'var(--chart-1)' },
+    { path: '/grid', title: '网格治理中心（公共）', desc: '事件与 12345 闭环、权责分拨清单、轨迹督办与工作统计打印', metric: `${totals.value.gridStaff} 名网格员`, icon: Smartphone, colorVar: 'var(--chart-5)' },
+    { path: '/data-direct', title: '数据直达 · 一表通（公共）', desc: '跨科室增量采集归并、综合台账核查、防撞库检索与多表导出', metric: `${myTasks.value.length} 项任务`, icon: Table2, colorVar: 'var(--chart-2)' },
     { path: '/xinchuang', title: '权限与安全保障（公共）', desc: '9 类岗位动态权限与大屏主题配置、离线矢量兜底与国密审计', metric: '权限实时生效', icon: Server, colorVar: 'var(--chart-6)' }
   ]
   return all.filter((c) => {
@@ -133,11 +172,17 @@ function openEvent(ev) {
                 </button>
               </div>
               <div class="p3d-mode-seg" role="group" aria-label="切换三维与平面视图">
-                <button type="button" :class="{ active: portalMapMode === 'city3d' }" @click="portalMapMode = 'city3d'">
+                <button type="button" :class="{ active: portalMapMode === 'city3d' }" @click="portalMapMode = 'city3d'; portalBoxActive = false">
                   <Box :size="12" /> 三维建模
                 </button>
                 <button type="button" :class="{ active: portalMapMode === 'gov' }" @click="portalMapMode = 'gov'">
                   <MapIcon :size="12" /> 政务沙盘
+                </button>
+                <button type="button" :class="{ active: portalBoxActive }" @click="togglePortalBoxSelect">
+                  <Square :size="12" /> {{ portalBoxActive ? '框选中' : '框选统计' }}
+                </button>
+                <button v-if="portalBoxedComms.length" type="button" @click="portalBoxedComms = []; portalBoxActive = false">
+                  <RotateCcw :size="12" /> 清除
                 </button>
               </div>
             </div>
@@ -151,7 +196,7 @@ function openEvent(ev) {
               :compact="true"
               :selected-community="scope"
               :slice="portalSlice"
-              :events="totals.events"
+              :events="portalMapEvents"
               @select-community="togglePortalComm"
               @select-event="openEvent"
               @webgl-fallback="portalMapMode = 'gov'"
@@ -164,7 +209,9 @@ function openEvent(ev) {
               :show-base-switch="false"
               :selected-community="scope"
               :slice="portalSlice"
-              :events="totals.events"
+              :events="portalMapEvents"
+              :box-select-active="portalBoxActive"
+              @box-selected="(arr) => { portalBoxedComms = arr; portalBoxActive = false; showToast(`已框选命中 ${arr.length} 个社区，右侧实数已联动统计`) }"
               @select-community="togglePortalComm"
               @select-event="openEvent"
             />
@@ -173,7 +220,7 @@ function openEvent(ev) {
 
         <aside class="panel p3d-side-panel">
           <div class="panel-head">
-            <h2>{{ activeCommDetail ? `${activeCommDetail.name} · 实时画像` : '辖区核心实数与急办直达' }}</h2>
+            <h2>{{ portalBoxedComms.length ? `框选区域（${portalBoxedComms.length} 社区）实时统计` : activeCommDetail ? `${activeCommDetail.name} · 实时画像` : '辖区核心实数与急办直达' }}</h2>
             <button
               v-if="activeCommDetail && role.scope === '全街道'"
               type="button"
@@ -220,18 +267,45 @@ function openEvent(ev) {
                 :key="ev.id"
                 type="button"
                 class="brief-row clickable"
-                :class="{ 'is-returned': ev.stage === '待补充' }"
+                :class="{ 'is-returned': ev.returned }"
                 @click="openEvent(ev)"
               >
                 <div class="br-top">
                   <strong :title="ev.title">{{ ev.title }}</strong>
-                  <span class="tag" :class="ev.stage === '待受理' || ev.stage === '待补充' ? 'st-bad' : 'st-warn'">{{ ev.stage }}</span>
+                  <span class="tag" :class="ev.stage === '待受理' || ev.returned ? 'st-bad' : 'st-warn'">{{ ev.returned ? '待补材料' : ev.stage }}</span>
                 </div>
-                <small>{{ ev.community }} · {{ ev.category }} · {{ ev.createdAt }}</small>
+                <small>{{ ev.community }} · {{ getDutyMeta(ev.category).short }} · {{ ev.subType || ev.createdAt }}</small>
               </button>
             </div>
           </div>
         </aside>
+      </section>
+
+      <!-- 网格六类重点工作态势快览带 -->
+      <section class="panel portal-duty-strip">
+        <div class="pds-head">
+          <strong>网格六大类业务态势（点击穿透办理）</strong>
+          <small>实时聚合社会治理、四类安全隐患与基础采集闭环数据</small>
+        </div>
+        <div class="pds-grid">
+          <button
+            v-for="d in dutyOverview"
+            :key="d.id"
+            type="button"
+            class="pds-card"
+            @click="role.allowedRoutes.includes('/grid') ? router.push({ path: '/grid', query: { tab: 'triage', cat: d.name } }) : router.push(d.domain === 'safety' ? '/safety' : '/governance')"
+          >
+            <div class="pds-top">
+              <span class="pds-dot" :style="{ background: d.color }"></span>
+              <strong>{{ d.seq }}. {{ d.short }}</strong>
+              <span class="pds-tag">{{ d.domain === 'safety' ? '安全生产' : d.domain === 'base' ? '基础底座' : '社会治理' }}</span>
+            </div>
+            <div class="pds-nums num">
+              <b>{{ d.count }}</b> 件
+              <small>在办 {{ d.open }} · 自办 {{ d.selfClosed }}</small>
+            </div>
+          </button>
+        </div>
       </section>
 
       <section class="portal-cards">
@@ -256,8 +330,18 @@ function openEvent(ev) {
       <div class="grid-2">
         <section class="panel">
           <div class="panel-head">
-            <h2>{{ visibleComms.length }} 社区治理态势快览</h2>
-            <button v-if="role.allowedRoutes.includes('/data-hub')" type="button" class="btn sm ghost" @click="router.push('/data-hub')">进入数据中枢 ›</button>
+            <h2>{{ showAllPortalComms ? `全部 ${visibleComms.length} 社区运行态势` : `重点关注与督办社区（${portalFocusComms.length} 个）` }}</h2>
+            <div style="display: flex; gap: 6px; align-items: center">
+              <button
+                v-if="visibleComms.length > 3"
+                type="button"
+                class="btn sm"
+                @click="showAllPortalComms = !showAllPortalComms"
+              >
+                {{ showAllPortalComms ? '仅看关注督办' : `全部 ${visibleComms.length} 社区` }}
+              </button>
+              <button v-if="role.allowedRoutes.includes('/data-hub')" type="button" class="btn sm ghost" @click="router.push('/data-hub')">数据中枢 ›</button>
+            </div>
           </div>
           <div class="table-wrapper" tabindex="0" role="region" aria-label="社区运行速览">
             <table class="data-table">
@@ -271,7 +355,7 @@ function openEvent(ev) {
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="c in visibleComms" :key="c.id">
+                <tr v-for="c in portalFocusComms" :key="c.id">
                   <th scope="row">{{ c.name }}</th>
                   <td class="num">{{ c.pop.toLocaleString() }} <span class="u">人</span></td>
                   <td class="num">{{ (c.biz.large + c.biz.small + c.biz.self).toLocaleString() }} <span class="u">家</span></td>
@@ -289,31 +373,30 @@ function openEvent(ev) {
 
         <section class="panel">
           <div class="panel-head">
-            <h2>急难愁盼待办与警网通报</h2>
-            <button v-if="role.allowedRoutes.includes('/grid')" type="button" class="btn sm ghost" @click="router.push({ path: '/grid', query: { tab: 'triage' } })">全部事件 ›</button>
+            <h2>警网联勤通报与最新闭环动态</h2>
+            <button v-if="role.allowedRoutes.includes('/grid')" type="button" class="btn sm ghost" @click="router.push({ path: '/grid', query: { tab: 'triage' } })">全部记录 ›</button>
           </div>
           <div class="panel-body brief-list">
-            <button
-              v-for="ev in totals.openEvents.slice(0, 4)"
-              :key="ev.id"
-              type="button"
-              class="brief-row clickable"
-              :class="{ 'is-returned': ev.stage === '待补充' }"
-              @click="openEvent(ev)"
-            >
+            <div v-for="pa in store.policeAlerts.slice(0, 3)" :key="pa.id" class="brief-row alert-row">
               <div class="br-top">
-                <strong :title="ev.title">{{ ev.title }}</strong>
-                <span class="tag" :class="ev.stage === '待受理' || ev.stage === '待补充' ? 'st-bad' : 'st-warn'">{{ ev.stage }}</span>
-              </div>
-              <small>{{ ev.community }} · {{ ev.category }} · {{ ev.createdAt }}</small>
-            </button>
-            <div v-for="pa in store.policeAlerts.slice(0, 2)" :key="pa.id" class="brief-row alert-row">
-              <div class="br-top">
-                <strong>【警情通报·{{ pa.type }}】{{ pa.community }}</strong>
+                <strong>【警网通报·{{ pa.type }}】{{ pa.community }}</strong>
                 <span class="tag st-ok">{{ pa.status }}</span>
               </div>
               <small>{{ pa.summary }}</small>
             </div>
+            <button
+              v-for="ev in portalRecentUpdates"
+              :key="ev.id"
+              type="button"
+              class="brief-row clickable"
+              @click="openEvent(ev)"
+            >
+              <div class="br-top">
+                <strong :title="ev.title">{{ ev.title }}</strong>
+                <span class="tag st-ok">{{ ev.recordType === 'data_update' ? '档案更新' : '已闭环' }}</span>
+              </div>
+              <small>{{ ev.community }} · {{ getDutyMeta(ev.category).short }} · {{ ev.createdAt }}</small>
+            </button>
           </div>
         </section>
       </div>
@@ -353,11 +436,11 @@ function openEvent(ev) {
               v-for="ev in totals.openEvents"
               :key="ev.id"
               class="brief-row"
-              :class="{ 'is-returned': ev.stage === '待补充' }"
+              :class="{ 'is-returned': ev.returned }"
             >
               <div class="br-top">
                 <strong>{{ ev.title }}</strong>
-                <span class="tag" :class="ev.stage === '待补充' ? 'st-bad' : 'st-warn'">{{ ev.stage }}</span>
+                <span class="tag" :class="ev.returned ? 'st-bad' : 'st-warn'">{{ ev.returned ? '待补材料' : ev.stage }}</span>
               </div>
               <small v-if="ev.returnReason" style="color: var(--bad)">退回意见：{{ ev.returnReason }}</small>
               <small v-else>{{ ev.community }} · {{ ev.grid }} · 责任方：{{ ev.owner }}</small>
@@ -371,7 +454,7 @@ function openEvent(ev) {
         <section class="panel">
           <div class="panel-head">
             <h2><Bell :size="15" style="color: var(--primary)" /> 我的数据直达采集任务</h2>
-            <button v-if="role.allowedRoutes.includes('/data-direct')" type="button" class="btn sm" @click="router.push({ path: '/data-direct', query: { tab: 'fill' } })">三态填报台 ›</button>
+            <button v-if="role.allowedRoutes.includes('/data-direct')" type="button" class="btn sm" @click="router.push({ path: '/data-direct', query: { tab: 'tasks' } })">任务填报 ›</button>
           </div>
           <div class="panel-body brief-list">
             <div v-for="tk in myTasks" :key="tk.id" class="brief-row">
@@ -384,7 +467,7 @@ function openEvent(ev) {
                 <div class="progress-fill ok" :style="{ width: Math.round((tk.doneCount / tk.totalTarget) * 100) + '%' }"></div>
               </div>
               <div v-if="role.allowedRoutes.includes('/data-direct')" style="display: flex; justify-content: flex-end">
-                <button type="button" class="btn sm" @click="router.push({ path: '/data-direct', query: { tab: 'fill' } })">前往在线填报</button>
+                <button type="button" class="btn sm" @click="router.push({ path: '/data-direct', query: { tab: 'tasks', taskId: tk.id } })">前往在线填报</button>
               </div>
             </div>
           </div>
@@ -922,5 +1005,102 @@ function openEvent(ev) {
   .portal-cards {
     grid-template-columns: 1fr;
   }
+}
+
+.portal-duty-strip {
+  padding: 12px 14px;
+}
+
+.pds-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.pds-head strong {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.pds-head small {
+  font-size: 11.5px;
+  color: var(--ink-soft);
+}
+
+.pds-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 1280px) {
+  .pds-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .pds-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.pds-card {
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--sunken);
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.pds-card:hover {
+  border-color: var(--primary);
+  transform: translateY(-1px);
+}
+
+.pds-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  margin-bottom: 5px;
+}
+
+.pds-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.pds-tag {
+  margin-left: auto;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--ink-soft);
+}
+
+.pds-nums {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.pds-nums b {
+  font-size: 16px;
+  color: var(--ink);
+}
+
+.pds-nums small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--ink-soft);
 }
 </style>

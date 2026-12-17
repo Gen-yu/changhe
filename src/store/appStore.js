@@ -3,7 +3,7 @@ import { buildScenePhoto, isLegacySvgPhoto, isBuiltInScenePhoto } from '../utils
 import { evaluateFormula } from '../utils/validators'
 import { CHANGHE_COMMUNITY_GEO } from '../utils/changheGeo'
 
-const STORAGE_KEY = 'changhe-smart-community-v12'
+const STORAGE_KEY = 'changhe-smart-community-v17'
 const SESSION_AUTH_KEY = 'changhe-auth-session-v3'
 
 function hasSessionAuth() {
@@ -318,11 +318,12 @@ const RAW_COMMUNITIES = [
   { name: '畅和产业社区', isIndustrial: true, center: [37.44937, 116.36561], lead: '宋明辉', phone: '0534-2681018', grids: 6, health: 'ok', pop: 1860, hukou: 620, party: 232, committees: 6, gridStaff: 6, publicPost: 8, students: 120, elderly: 90, malePct: 52.4, special: { elderAlone: 0, lowIncome: 0, disabled: 4, veteran: 28 }, honors: ['天衢新区楼宇经济示范产业社区', '德州市新经济产业党建标杆阵地'], biz: { large: 36, small: 284, self: 396, school: 2, coBuild: 18, residentUnit: 26, revenue: 48.6, tax: 3.48, growth: 13.2, buildings: 11, occupancy: 91.6, employees: 12860 }, safety: { keyObj: 62, regEnt: 214, nineSmall: 168, hazards: 21, fixed: 21, coverage: 99.2 }, housing: { commercial: 0, resettle: 0, old: 0, buildings: 11, units: 28, homes: 680, propertyRate: 99, garages: 9, rooms: 22, selfLive: 190, rent: 430, vacant: 60 }, env: { sites: 1, bareSoil: 320, farmland: 0, forest: 14, wetland: 6, rivers: 0.8, roads: 9.4, floodPts: 0, firePts: 1 }, gov: { points: 38, passRate: 98.4, hotline12345: 27, hotlineOnTime: 100.0, selfClosed: 74, aidStation: { wheelchair: 3, crutch: 4, medkit: 8, toolbox: 10, umbrella: 30 } }, armed: { militia: 24, militiaCap: '宋志强', recruitReg: 42, recruitApply: 16, recruitPass: 9, veterans: 64, eduPlaces: 2, eduCount: 10, eduPeople: 540 } }
 ]
 
-export const COMMUNITIES = RAW_COMMUNITIES.map((c, idx) => {
+export const COMMUNITIES = reactive(RAW_COMMUNITIES.map((c, idx) => {
   const geo = getCommunityGeo(c.name, c.center[0], c.center[1])
   return {
     ...c,
     id: `comm-${idx + 1}`,
+    vehicles: Math.round((c.housing?.homes || 2000) * 0.58),
     center: geo.center,
     polygon: geo.polygon,
     branches: [
@@ -331,7 +332,7 @@ export const COMMUNITIES = RAW_COMMUNITIES.map((c, idx) => {
       { name: `${c.name}两新组织联合党支部`, members: c.party - Math.round(c.party * 0.36) - Math.round(c.party * 0.34), area: `${c.name}沿街商铺与楼宇经济带`, secretary: ['周鹏', '吴梅', '郑伟', '陈敏'][idx % 4] }
     ]
   }
-})
+}))
 
 // 按社区真实质心微调事件与点位坐标，落在社区边界内同时自然避开中心社区铭牌
 function snapEventCoords(events) {
@@ -354,8 +355,284 @@ function snapEventCoords(events) {
   })
 }
 
-export const EVENT_CATEGORIES = ['矛盾纠纷', '安全生产', '生态环保', '物业服务']
-export const EVENT_STAGES = ['待受理', '待补充', '待派单', '处置中', '待复核', '已办结']
+export const GRID_DUTIES = [
+  {
+    id: 'duty-1',
+    seq: 1,
+    name: '基础信息采集维护',
+    short: '基础采集',
+    domain: 'base',
+    domainLabel: '全域总览 / 社会治理',
+    color: '#0284c7',
+    summary: '采集更新人、地、物、事、情、组织及实有人口、房屋、单位、重点场所、车辆信息，收集上报社情民意。',
+    selfModeLabel: '信息更新留痕（自办闭环）',
+    escalateModeLabel: '社情民意诉求（上报协调）',
+    subTypes: [
+      '实有人口与房屋信息更新',
+      '实有单位与重点场所采集',
+      '重点车辆与组织信息录入',
+      '社情民意与治理诉求上报'
+    ]
+  },
+  {
+    id: 'duty-2',
+    seq: 2,
+    name: '矛盾纠纷排查化解',
+    short: '矛盾化解',
+    domain: 'governance',
+    domainLabel: '社会治理',
+    color: '#b81c28',
+    summary: '排查婚姻家庭、邻里、房产物业、劳动社保、民族宗教纠纷；小矛盾就地调解，复杂疑难及涉稳信访苗头及时上报。',
+    selfModeLabel: '小矛盾就地调解（自办闭环）',
+    escalateModeLabel: '疑难/涉稳苗头（上报协调）',
+    subTypes: [
+      '婚姻家庭与邻里关系纠纷',
+      '房产物业与公共空间纠纷',
+      '劳动社保与劳资纠纷',
+      '民族宗教与涉稳信访苗头'
+    ]
+  },
+  {
+    id: 'duty-3',
+    seq: 3,
+    name: '公共安全隐患排查',
+    short: '安全隐患',
+    domain: 'safety',
+    domainLabel: '安全生产',
+    color: '#d97706',
+    summary: '重点排查并上报消防安全、交通安全、市场安全、人身安全四类公共安全隐患，推动隐患限时销号。',
+    selfModeLabel: '轻微隐患现场劝改（自办闭环）',
+    escalateModeLabel: '隐患上报按责销号（上报协调）',
+    subTypes: [
+      '消防安全隐患',
+      '交通安全隐患',
+      '市场安全隐患',
+      '人身安全隐患'
+    ]
+  },
+  {
+    id: 'duty-4',
+    seq: 4,
+    name: '治安防范协管',
+    short: '治安协管',
+    domain: 'governance',
+    domainLabel: '社会治理',
+    color: '#7c3aed',
+    summary: '巡查流动人口与出租房屋、城中村及校园周边等重点区域，发现违法犯罪与涉黄赌毒邪教传销线索及时上报。',
+    selfModeLabel: '常态治安巡查留痕（自办闭环）',
+    escalateModeLabel: '违法犯罪线索直报（警网联勤）',
+    subTypes: [
+      '流动人口与出租房屋巡查',
+      '城乡结合部与校园周边巡查',
+      '涉黄涉毒涉赌及涉爆涉枪线索',
+      '疑似传销非法加工及涉邪教线索'
+    ]
+  },
+  {
+    id: 'duty-5',
+    seq: 5,
+    name: '重点人员协管',
+    short: '重点人员',
+    domain: 'governance',
+    domainLabel: '社会治理',
+    color: '#be123c',
+    summary: '对治安重点人员、特殊群体、涉众信访重点人员及“三失一偏”人员开展常态走访，掌握活动轨迹，反常行为及时上报（脱敏管理）。',
+    selfModeLabel: '常态走访无异常（自办闭环）',
+    escalateModeLabel: '发现反常行为（红色预警上报）',
+    subTypes: [
+      '治安重点人员（流动/租户/吸毒）走访',
+      '特殊群体（刑释/社矫/精神障碍/重点青少年）走访',
+      '涉军涉师涉医及信访重点群体走访',
+      '“三失一偏”人员轨迹掌握与反常预警'
+    ]
+  },
+  {
+    id: 'duty-6',
+    seq: 6,
+    name: '法律法规政策宣传',
+    short: '法治宣传',
+    domain: 'governance',
+    domainLabel: '社会治理',
+    color: '#0f766e',
+    summary: '开展平安法治、治安防范知识宣传，发动平安村（社区）/平安家庭创建，宣传核心价值观与文明公约。',
+    selfModeLabel: '宣传留痕直接闭环（计入工作量）',
+    escalateModeLabel: '申请联合专场宣讲（上报协调）',
+    subTypes: [
+      '平安法治与治安防范知识宣传',
+      '平安社区与平安家庭创建发动',
+      '核心价值观与文明公约宣传'
+    ]
+  }
+]
+
+export const SAFETY_HAZARD_SUBTYPES = [
+  {
+    name: '消防安全隐患',
+    short: '消防安全',
+    color: '#dc2626',
+    desc: '消防设施损毁、消防通道堵塞、私拉电线给电动车充电等火灾隐患',
+    owner: '街道应急管理办 + 消防物业联动组'
+  },
+  {
+    name: '交通安全隐患',
+    short: '交通安全',
+    color: '#d97706',
+    desc: '影响行人车辆安全、阻碍居民通行、交通设施损坏、井盖松动等问题',
+    owner: '辖区交警中队 + 街道市政养护队'
+  },
+  {
+    name: '市场安全隐患',
+    short: '市场安全',
+    color: '#0284c7',
+    desc: '食品药品生产经营、餐饮卫生燃气、假冒伪劣及传销等违法线索',
+    owner: '街道市场监管所 + 综合执法队'
+  },
+  {
+    name: '人身安全隐患',
+    short: '人身安全',
+    color: '#7c3aed',
+    desc: '围栏损坏、墙体裂缝、老楼危楼、高空脱落等危害人身安全的隐患',
+    owner: '街道城建办 + 属地社区应急组'
+  }
+]
+
+export const EVENT_CATEGORIES = GRID_DUTIES.map((d) => d.name)
+export const EVENT_STAGES = ['待受理', '处置中', '待复核', '已办结']
+
+export function getDutyMeta(category) {
+  return GRID_DUTIES.find((d) => d.name === category) || GRID_DUTIES[0]
+}
+
+export function isSafetyCategory(category) {
+  return category === '公共安全隐患排查' || category === '安全生产'
+}
+
+export function isGovernanceCategory(category) {
+  return [
+    '矛盾纠纷排查化解',
+    '治安防范协管',
+    '重点人员协管',
+    '法律法规政策宣传',
+    '矛盾纠纷'
+  ].includes(category)
+}
+
+export function getSafetyHazardBreakdown(events = [], watchPlaces = []) {
+  const safeEvents = (events || []).filter((e) => isSafetyCategory(e.category))
+  return SAFETY_HAZARD_SUBTYPES.map((hz) => {
+    const matchedEvents = safeEvents.filter((e) => e.subType === hz.name)
+    const openEvents = matchedEvents.filter((e) => e.stage !== '已办结').length
+    const closedEvents = matchedEvents.filter((e) => e.stage === '已办结').length
+    const matchedPlaces = (watchPlaces || []).filter((p) => p.hazardType === hz.name || p.category === hz.short || p.category === hz.name)
+    const openPlaces = matchedPlaces.filter((p) => p.risk === '待整改').length
+    return {
+      ...hz,
+      eventTotal: matchedEvents.length,
+      openEvents,
+      closedEvents,
+      placeTotal: matchedPlaces.length,
+      openPlaces,
+      totalActive: openEvents + openPlaces
+    }
+  })
+}
+
+export const VEHICLE_RISK_TYPES = [
+  '危化品/燃气配送车',
+  '冷链/大型货运车',
+  '校车/通勤客车',
+  '长期占道僵尸车',
+  '其他重点关注车辆'
+]
+
+export const CARE_TAG_OPTIONS = [
+  '独居高龄',
+  '低保特困',
+  '重度残障',
+  '退役优抚',
+  '重点青少年'
+]
+
+export const BASE_DATA_FIELDS = [
+  { key: 'pop', label: '实有人口', unit: '人', subType: '实有人口与房屋信息更新', hint: '流动人口迁入/迁出、常住人口变动' },
+  { key: 'homes', label: '实有房屋', unit: '户', subType: '实有人口与房屋信息更新', hint: '自住/出租/空置房屋台账增减' },
+  { key: 'ent', label: '实有单位/市场主体', unit: '家', subType: '实有单位与重点场所采集', hint: '沿街商户、楼宇企业新开业或注销' },
+  { key: 'nineSmall', label: '重点场所（九小场所）', unit: '处', subType: '实有单位与重点场所采集', hint: '餐饮、商超、培训等重点场所建档更新' },
+  { key: 'special', label: '特殊人群建档', unit: '人', subType: '实有人口与房屋信息更新', hint: '独居高龄、低保特困等特殊关怀对象核采' },
+  { key: 'vehicles', label: '重点车辆登记', unit: '辆', subType: '重点车辆与组织信息录入', hint: '冷链危运、重点营运及小区登记车辆' }
+]
+
+export function getBaseDataFieldValue(communityName, fieldKey) {
+  const c = COMMUNITIES.find((x) => x.name === communityName)
+  if (!c) return 0
+  if (fieldKey === 'pop') return c.pop
+  if (fieldKey === 'homes') return c.housing.homes
+  if (fieldKey === 'ent') return c.biz.large + c.biz.small + c.biz.self
+  if (fieldKey === 'nineSmall') return c.safety.nineSmall
+  if (fieldKey === 'special') return (c.special.elderAlone || 0) + (c.special.lowIncome || 0) + (c.special.disabled || 0)
+  if (fieldKey === 'vehicles') return c.vehicles || 0
+  return 0
+}
+
+export function applyBaseDataUpdate(communityName, fieldKey, changeType, amount) {
+  const c = COMMUNITIES.find((x) => x.name === communityName)
+  const meta = BASE_DATA_FIELDS.find((f) => f.key === fieldKey) || BASE_DATA_FIELDS[0]
+  if (!c) {
+    return { fieldLabel: meta.label, unit: meta.unit, beforeVal: 0, afterVal: 0, deltaText: '0' }
+  }
+  const beforeVal = getBaseDataFieldValue(communityName, fieldKey)
+  const num = Math.max(0, Math.round(Number(amount) || 0))
+  let afterVal = beforeVal
+  if (changeType === '新增录入') afterVal = beforeVal + Math.max(1, num)
+  else if (changeType === '迁出注销') afterVal = Math.max(0, beforeVal - Math.max(1, num))
+  else afterVal = num // 变更修正（直接录入新值）
+
+  const diff = afterVal - beforeVal
+  if (fieldKey === 'pop') c.pop = afterVal
+  else if (fieldKey === 'homes') c.housing.homes = afterVal
+  else if (fieldKey === 'ent') c.biz.self = Math.max(0, c.biz.self + diff)
+  else if (fieldKey === 'nineSmall') c.safety.nineSmall = afterVal
+  else if (fieldKey === 'special') c.special.elderAlone = Math.max(0, (c.special.elderAlone || 0) + diff)
+  else if (fieldKey === 'vehicles') c.vehicles = afterVal
+
+  return {
+    fieldLabel: meta.label,
+    unit: meta.unit,
+    beforeVal,
+    afterVal,
+    deltaText: diff > 0 ? `+${diff}` : String(diff)
+  }
+}
+
+export function resolveEventRecordType(ev) {
+  if (!ev) return 'issue'
+  if (ev.recordType) return ev.recordType
+  if (ev.category === '基础信息采集维护' && ev.subType !== '社情民意与治理诉求上报' && ev.source !== '12345热线') {
+    return 'data_update'
+  }
+  if (ev.category === '法律法规政策宣传') return 'promo'
+  if (ev.category === '治安防范协管' || ev.category === '重点人员协管') return 'patrol_clue'
+  return 'issue'
+}
+
+export function getDutyStats(events = []) {
+  const list = events || []
+  const total = Math.max(1, list.length)
+  return GRID_DUTIES.map((d) => {
+    const matched = list.filter((e) => e.category === d.name)
+    const open = matched.filter((e) => e.stage !== '已办结').length
+    const closed = matched.filter((e) => e.stage === '已办结').length
+    const selfClosed = matched.filter((e) => e.handleMode === '自办闭环').length
+    return {
+      ...d,
+      count: matched.length,
+      open,
+      closed,
+      selfClosed,
+      pct: Math.round((matched.length / total) * 100)
+    }
+  })
+}
 
 // 政务人员基础库 · 岗位分类（接入组织人事库，支持按岗位筛选并精准选择抄送人）
 export const PERSONNEL_POST_CATEGORIES = [
@@ -537,14 +814,14 @@ export function getDefaultCcForEvent(communityName, category, source = '网格�
   if (commSec) result.push(commSec.ccLabel)
   if (source === '12345热线') {
     result.push(byTitle('街道综治分管领导'), byTitle('街道网格办主任'))
-  } else if (category === '安全生产') {
+  } else if (category === '公共安全隐患排查' || category === '安全生产') {
     result.push(byTitle('街道安全生产分管领导'))
-  } else if (category === '矛盾纠纷') {
+  } else if (['矛盾纠纷排查化解', '治安防范协管', '重点人员协管', '矛盾纠纷'].includes(category)) {
     result.push(byTitle('街道综治分管领导'))
-  } else if (category === '生态环保') {
-    result.push(byTitle('街道经济城建分管领导'))
-  } else if (category === '物业服务') {
-    result.push(byTitle('街道经济城建分管领导'))
+  } else if (category === '基础信息采集维护' || category === '法律法规政策宣传') {
+    result.push(byTitle('街道网格办主任'))
+  } else {
+    result.push(byTitle('街道网格办主任'))
   }
   return Array.from(new Set(result.filter(Boolean)))
 }
@@ -624,29 +901,51 @@ export function matchEventRule(rules, { category = '', subType = '', source = '�
 
 export function createInitialState() {
   const defaultRules = [
-    { id: 'rule-1', category: '安全生产', subType: '高层楼道消防通道占用', isFallback: false, urgency: '紧急', acceptRole: '社区综治专干', dispatchOwner: '街道应急管理办 + 物业联动组', deadlineHours: 12, reviewRole: '街道综治中心', yellowPct: 70, defaultCc: ['所属社区书记', '街道安全生产分管领导'] },
-    { id: 'rule-2', category: '安全生产', subType: '九小场所燃气与消防隐患', isFallback: false, urgency: '紧急', acceptRole: '社区综治专干', dispatchOwner: '街道应急管理办', deadlineHours: 24, reviewRole: '街道综治中心', yellowPct: 70, defaultCc: ['所属社区书记', '街道安全生产分管领导'] },
-    { id: 'rule-fb-safety', category: '安全生产', subType: '安全生产·通用兜底分拨', isFallback: true, urgency: '紧急', acceptRole: '社区综治专干', dispatchOwner: '街道应急管理办（大类兜底）', deadlineHours: 24, reviewRole: '街道安全生产分管领导', yellowPct: 70, defaultCc: ['所属社区书记', '街道安全生产分管领导'] },
+    // 1. 基础信息采集维护
+    { id: 'rule-base-1', category: '基础信息采集维护', subType: '实有人口与房屋信息更新', isFallback: false, urgency: '一般', acceptRole: '社区网格站', dispatchOwner: '网格员现场录入更新（自动同步台账）', deadlineHours: 24, reviewRole: '社区网格长', yellowPct: 75, defaultCc: ['所属社区书记'] },
+    { id: 'rule-base-2', category: '基础信息采集维护', subType: '社情民意与治理诉求上报', isFallback: false, urgency: '一般', acceptRole: '街道网格办', dispatchOwner: '街道网格办 + 对应业务科室协同办理', deadlineHours: 36, reviewRole: '街道网格办主任', yellowPct: 75, defaultCc: ['所属社区书记', '街道网格办主任'] },
+    { id: 'rule-fb-base', category: '基础信息采集维护', subType: '基础信息采集维护·通用兜底分拨', isFallback: true, urgency: '一般', acceptRole: '社区网格站', dispatchOwner: '社区基础台账专干（大类兜底）', deadlineHours: 24, reviewRole: '社区网格长', yellowPct: 75, defaultCc: ['所属社区书记', '街道网格办主任'] },
 
-    { id: 'rule-3', category: '矛盾纠纷', subType: '邻里噪声与公共空间争议', isFallback: false, urgency: '一般', acceptRole: '社区网格长', dispatchOwner: '社区人民调解委员会 + 社区民警', deadlineHours: 48, reviewRole: '社区党总支', yellowPct: 75, defaultCc: ['所属社区书记', '街道综治分管领导'] },
-    { id: 'rule-fb-dispute', category: '矛盾纠纷', subType: '矛盾纠纷·通用兜底分拨', isFallback: true, urgency: '一般', acceptRole: '社区网格长', dispatchOwner: '街道综治中心 + 社区调解组（大类兜底）', deadlineHours: 36, reviewRole: '街道综治分管领导', yellowPct: 75, defaultCc: ['所属社区书记', '街道综治分管领导'] },
+    // 2. 矛盾纠纷排查化解
+    { id: 'rule-disp-1', category: '矛盾纠纷排查化解', subType: '婚姻家庭与邻里关系纠纷', isFallback: false, urgency: '一般', acceptRole: '社区网格长', dispatchOwner: '社区人民调解委员会 + 网格员现场调处', deadlineHours: 48, reviewRole: '社区党总支', yellowPct: 75, defaultCc: ['所属社区书记', '街道综治分管领导'] },
+    { id: 'rule-disp-2', category: '矛盾纠纷排查化解', subType: '房产物业与公共空间纠纷', isFallback: false, urgency: '一般', acceptRole: '社区物业专干', dispatchOwner: '街道物业监管办 + 社区调解组', deadlineHours: 36, reviewRole: '街道综治中心', yellowPct: 75, defaultCc: ['所属社区书记', '街道网格办主任'] },
+    { id: 'rule-disp-3', category: '矛盾纠纷排查化解', subType: '劳动社保与劳资纠纷', isFallback: false, urgency: '紧急', acceptRole: '街道综治中心', dispatchOwner: '街道人社保障所 + 司法调解专班', deadlineHours: 24, reviewRole: '街道综治分管领导', yellowPct: 70, defaultCc: ['所属社区书记', '街道综治分管领导'] },
+    { id: 'rule-disp-4', category: '矛盾纠纷排查化解', subType: '民族宗教与涉稳信访苗头', isFallback: false, urgency: '紧急', acceptRole: '街道综治中心', dispatchOwner: '街道信访维稳专班 + 辖区派出所', deadlineHours: 6, reviewRole: '街道综治分管领导', yellowPct: 60, defaultCc: ['所属社区书记', '街道综治分管领导', '街道主要领导'] },
+    { id: 'rule-fb-disp', category: '矛盾纠纷排查化解', subType: '矛盾纠纷排查化解·通用兜底分拨', isFallback: true, urgency: '一般', acceptRole: '社区网格长', dispatchOwner: '街道综治中心 + 社区调解组（大类兜底）', deadlineHours: 36, reviewRole: '街道综治分管领导', yellowPct: 75, defaultCc: ['所属社区书记', '街道综治分管领导'] },
 
-    { id: 'rule-4', category: '生态环保', subType: '工地裸土扬尘与餐饮油烟', isFallback: false, urgency: '一般', acceptRole: '社区生态环保员', dispatchOwner: '街道生态环境办 + 综合执法队', deadlineHours: 24, reviewRole: '街道综治中心', yellowPct: 70, defaultCc: ['所属社区书记', '街道经济城建分管领导'] },
-    { id: 'rule-5', category: '生态环保', subType: '河湖漂浮物与易涝口淤堵', isFallback: false, urgency: '紧急', acceptRole: '社区河长联络员', dispatchOwner: '街道市政水利养护队', deadlineHours: 12, reviewRole: '街道综治中心', yellowPct: 70, defaultCc: ['所属社区书记', '街道经济城建分管领导'] },
-    { id: 'rule-fb-env', category: '生态环保', subType: '生态环保·通用兜底分拨', isFallback: true, urgency: '一般', acceptRole: '社区生态环保员', dispatchOwner: '街道生态环境办（大类兜底）', deadlineHours: 24, reviewRole: '街道经济城建分管领导', yellowPct: 70, defaultCc: ['所属社区书记', '街道经济城建分管领导'] },
+    // 3. 公共安全隐患排查（严格对应四大类隐患）
+    { id: 'rule-safe-fire', category: '公共安全隐患排查', subType: '消防安全隐患', isFallback: false, urgency: '紧急', acceptRole: '社区安全专干', dispatchOwner: '街道应急管理办 + 物业消防联动组', deadlineHours: 12, reviewRole: '街道安全生产分管领导', yellowPct: 70, defaultCc: ['所属社区书记', '街道安全生产分管领导'] },
+    { id: 'rule-safe-traffic', category: '公共安全隐患排查', subType: '交通安全隐患', isFallback: false, urgency: '紧急', acceptRole: '街道网格办', dispatchOwner: '辖区交警中队 + 街道市政养护队', deadlineHours: 24, reviewRole: '街道安全生产分管领导', yellowPct: 70, defaultCc: ['所属社区书记', '街道安全生产分管领导'] },
+    { id: 'rule-safe-market', category: '公共安全隐患排查', subType: '市场安全隐患', isFallback: false, urgency: '紧急', acceptRole: '社区安全专干', dispatchOwner: '街道市场监管所 + 综合执法队', deadlineHours: 24, reviewRole: '街道安全生产分管领导', yellowPct: 70, defaultCc: ['所属社区书记', '街道安全生产分管领导'] },
+    { id: 'rule-safe-personal', category: '公共安全隐患排查', subType: '人身安全隐患', isFallback: false, urgency: '紧急', acceptRole: '社区安全专干', dispatchOwner: '街道城建办 + 属地社区应急组', deadlineHours: 12, reviewRole: '街道安全生产分管领导', yellowPct: 70, defaultCc: ['所属社区书记', '街道安全生产分管领导'] },
+    { id: 'rule-fb-safe', category: '公共安全隐患排查', subType: '公共安全隐患排查·通用兜底分拨', isFallback: true, urgency: '紧急', acceptRole: '社区安全专干', dispatchOwner: '街道应急管理办（大类兜底）', deadlineHours: 24, reviewRole: '街道安全生产分管领导', yellowPct: 70, defaultCc: ['所属社区书记', '街道安全生产分管领导'] },
 
-    { id: 'rule-6', category: '物业服务', subType: '小区电梯停运/路灯照明故障', isFallback: false, urgency: '一般', acceptRole: '社区物业专干', dispatchOwner: '街道物业监管办 + 小区物业处', deadlineHours: 36, reviewRole: '社区网格长', yellowPct: 75, defaultCc: ['所属社区书记', '街道网格办主任'] },
-    { id: 'rule-fb-prop', category: '物业服务', subType: '物业服务·通用兜底分拨', isFallback: true, urgency: '一般', acceptRole: '社区物业专干', dispatchOwner: '街道物业监管办（大类兜底）', deadlineHours: 36, reviewRole: '街道网格办主任', yellowPct: 75, defaultCc: ['所属社区书记', '街道网格办主任'] },
+    // 4. 治安防范协管
+    { id: 'rule-sec-1', category: '治安防范协管', subType: '流动人口与出租房屋巡查', isFallback: false, urgency: '一般', acceptRole: '社区警务室', dispatchOwner: '社区民警 + 社区网格站联勤核查', deadlineHours: 24, reviewRole: '街道综治中心', yellowPct: 75, defaultCc: ['所属社区书记', '街道综治分管领导'] },
+    { id: 'rule-sec-2', category: '治安防范协管', subType: '城乡结合部与校园周边巡查', isFallback: false, urgency: '紧急', acceptRole: '街道综治中心', dispatchOwner: '辖区派出所 + 警网联勤巡防队', deadlineHours: 12, reviewRole: '街道综治分管领导', yellowPct: 70, defaultCc: ['所属社区书记', '街道综治分管领导'] },
+    { id: 'rule-sec-3', category: '治安防范协管', subType: '涉黄涉毒涉赌及涉爆涉枪线索', isFallback: false, urgency: '紧急', acceptRole: '街道综治中心', dispatchOwner: '辖区派出所（警网直报绿色通道）', deadlineHours: 4, reviewRole: '街道综治分管领导', yellowPct: 50, defaultCc: ['所属社区书记', '街道综治分管领导'] },
+    { id: 'rule-sec-4', category: '治安防范协管', subType: '疑似传销非法加工及涉邪教线索', isFallback: false, urgency: '紧急', acceptRole: '街道综治中心', dispatchOwner: '辖区派出所 + 市场监管联合核查组', deadlineHours: 6, reviewRole: '街道综治分管领导', yellowPct: 60, defaultCc: ['所属社区书记', '街道综治分管领导'] },
+    { id: 'rule-fb-sec', category: '治安防范协管', subType: '治安防范协管·通用兜底分拨', isFallback: true, urgency: '紧急', acceptRole: '街道综治中心', dispatchOwner: '辖区派出所 + 警网联勤专班（大类兜底）', deadlineHours: 12, reviewRole: '街道综治分管领导', yellowPct: 70, defaultCc: ['所属社区书记', '街道综治分管领导'] },
 
-    { id: 'rule-7', category: '12345热线', subType: '12345市民热线外部转办工单（24h刚性兜底）', isFallback: true, urgency: '紧急', acceptRole: '街道网格办', dispatchOwner: '街道网格办 + 属地社区联动处置组（大类兜底）', deadlineHours: 24, reviewRole: '街道综治分管领导', yellowPct: 70, defaultCc: ['所属社区书记', '街道综治分管领导', '街道网格办主任'] }
+    // 5. 重点人员协管（全流程脱敏展示）
+    { id: 'rule-key-1', category: '重点人员协管', subType: '特殊群体（刑释/社矫/精神障碍/重点青少年）走访', isFallback: false, urgency: '紧急', acceptRole: '街道综治中心', dispatchOwner: '街道司法所 + 派出所 + 社区帮扶组', deadlineHours: 12, reviewRole: '街道综治分管领导', yellowPct: 70, defaultCc: ['所属社区书记', '街道综治分管领导'] },
+    { id: 'rule-key-2', category: '重点人员协管', subType: '“三失一偏”人员轨迹掌握与反常预警', isFallback: false, urgency: '紧急', acceptRole: '街道综治中心', dispatchOwner: '街道综治维稳专班 + 辖区派出所', deadlineHours: 4, reviewRole: '街道综治分管领导', yellowPct: 50, defaultCc: ['所属社区书记', '街道综治分管领导', '街道网格办主任'] },
+    { id: 'rule-fb-key', category: '重点人员协管', subType: '重点人员协管·通用兜底分拨', isFallback: true, urgency: '紧急', acceptRole: '街道综治中心', dispatchOwner: '街道综治中心 + 社区民警（脱敏协管兜底）', deadlineHours: 12, reviewRole: '街道综治分管领导', yellowPct: 70, defaultCc: ['所属社区书记', '街道综治分管领导'] },
+
+    // 6. 法律法规政策宣传
+    { id: 'rule-law-1', category: '法律法规政策宣传', subType: '平安法治与治安防范知识宣传', isFallback: false, urgency: '一般', acceptRole: '社区网格站', dispatchOwner: '网格员现场留痕闭环（自动计入工作量）', deadlineHours: 48, reviewRole: '社区网格长', yellowPct: 80, defaultCc: ['所属社区书记'] },
+    { id: 'rule-fb-law', category: '法律法规政策宣传', subType: '法律法规政策宣传·通用兜底分拨', isFallback: true, urgency: '一般', acceptRole: '社区网格站', dispatchOwner: '街道普法办 + 社区网格站（大类兜底）', deadlineHours: 48, reviewRole: '街道网格办主任', yellowPct: 80, defaultCc: ['所属社区书记', '街道网格办主任'] },
+
+    // 12345 外部热线刚性兜底
+    { id: 'rule-12345', category: '12345热线', subType: '12345市民热线外部转办工单（24h刚性兜底）', isFallback: true, urgency: '紧急', acceptRole: '街道网格办', dispatchOwner: '街道网格办 + 属地社区联动处置组（24h兜底）', deadlineHours: 24, reviewRole: '街道综治分管领导', yellowPct: 70, defaultCc: ['所属社区书记', '街道综治分管领导', '街道网格办主任'] }
   ]
 
   const seedEvents = [
     {
       id: 'ev-1',
-      title: '金辰云河赋 3 号楼 2 单元消防通道堆积杂物',
-      category: '安全生产',
-      subType: '高层楼道消防通道占用',
+      title: '金辰云河赋 3 号楼 2 单元消防通道堆物与电动车飞线充电隐患',
+      category: '公共安全隐患排查',
+      subType: '消防安全隐患',
       community: '德馨社区',
       grid: '第一网格',
       address: '德馨社区 · 金辰云河赋 3 号楼 2 单元 4 楼连廊',
@@ -657,276 +956,254 @@ export function createInitialState() {
       stage: '待受理',
       source: '网格自报',
       handleMode: '上报协调',
-      escalateTo: '街道应急管理办 / 安全分管领导',
+      escalateTo: '街道应急管理办 + 物业消防联动组',
       ccLeaders: ['周建国（德馨社区书记）', '王海峰（街道安全生产分管领导）'],
       urgency: '紧急',
       deadlineHours: 12,
       elapsedHours: 3.5,
       createdAt: '2026-11-19 09:24',
-      description: '一线入户巡查发现 4 楼消防连廊堆放废旧纸箱及电动车配件，阻塞疏散通道，业主不在家无法当场清运，申请联动应急办与物业协调处置。',
-      beforePhoto: buildScenePhoto({ scene: 'before', title: '金辰云河赋3号楼消防通道占用', location: '德馨社区 · 金辰云河赋3号楼2单元', time: '2026-11-19 09:24', person: '网格员 李敏' }),
+      description: '巡查发现 4 楼消防连廊堆放废旧纸箱且存在私拉电线给电动车充电现象，业主不在家无法当场清理，申请应急管理办与物业联合整改销号。',
+      beforePhoto: buildScenePhoto({ scene: 'before', title: '金辰云河赋3号楼消防通道与飞线隐患', location: '德馨社区 · 金辰云河赋3号楼2单元', time: '2026-11-19 09:24', person: '网格员 李敏' }),
       afterPhoto: '',
+      returned: false,
       returnReason: '',
       reminded: false,
       history: [
-        { node: '掌上网格上报协调', operator: '李敏（德馨社区第一网格）', detail: '已自动定位并上传水印现场隐患照，抄送周建国（德馨社区书记）、王海峰（街道安全生产分管领导）', time: '2026-11-19 09:24' }
+        { node: '掌上网格上报协调', operator: '李敏（德馨社区第一网格）', detail: '归类「公共安全隐患排查 / 消防安全隐患」，已上传定位水印照并抄送社区书记、安全分管领导', time: '2026-11-19 09:24' }
       ]
     },
     {
       id: 'ev-2',
-      title: '堤口东路沿街餐饮后厨燃气软管老化未装报警器',
-      category: '安全生产',
-      subType: '九小场所燃气与消防隐患',
+      title: '堤口东路沿街餐饮后厨食品留样不规范及燃气软管老化',
+      category: '公共安全隐患排查',
+      subType: '市场安全隐患',
       community: '堤口社区',
       grid: '第二网格',
       address: '堤口社区 · 堤口东路临街商铺 16 号老味面馆',
       lat: 37.4494,
       lng: 116.3428,
       reporter: '王琪',
-      owner: '街道应急管理办',
+      owner: '街道市场监管所 + 综合执法队',
       stage: '待复核',
+      source: '网格自报',
+      handleMode: '上报协调',
       urgency: '紧急',
       deadlineHours: 24,
-      elapsedHours: 18.2,
+      elapsedHours: 16.2,
       createdAt: '2026-11-18 15:10',
-      description: '巡查九小场所发现液化气软管老化开裂，责令限期更换金属波纹管并加装独立式燃气报警器。',
-      beforePhoto: buildScenePhoto({ scene: 'before', title: '餐饮后厨燃气软管隐患排查', location: '堤口社区 · 堤口东路16号', time: '2026-11-18 15:10', person: '网格员 王琪' }),
-      afterPhoto: buildScenePhoto({ scene: 'after', title: '已更换金属波纹管并装报警器', location: '堤口社区 · 堤口东路16号', time: '2026-11-19 08:45', person: '应急办 陈明' }),
+      description: '排查沿街餐饮服务单位发现后厨食材索证不全、燃气软管老化开裂，已联动市场监管所责令限期整改并更换金属波纹管。',
+      beforePhoto: buildScenePhoto({ scene: 'before', title: '餐饮后厨市场与燃气隐患排查', location: '堤口社区 · 堤口东路16号', time: '2026-11-18 15:10', person: '网格员 王琪' }),
+      afterPhoto: buildScenePhoto({ scene: 'after', title: '已整改台账并更换波纹管', location: '堤口社区 · 堤口东路16号', time: '2026-11-19 08:45', person: '市场监管所 周雪' }),
+      returned: false,
       returnReason: '',
       reminded: false,
       history: [
-        { node: '现场直报', operator: '王琪', detail: '上传后厨燃气隐患照并同步坐标', time: '2026-11-18 15:10' },
-        { node: '按权责清单派单', operator: '张志国（街道管理员）', detail: '自动匹配派发至街道应急管理办，时限 24 小时', time: '2026-11-18 15:32' },
-        { node: '整改反馈待复核', operator: '陈明（街道应急管理办）', detail: '已完成金属波纹管更换与报警器通电测试，回传整改后验收照', time: '2026-11-19 08:45' }
+        { node: '掌上网格直报', operator: '王琪', detail: '上传餐饮经营隐患照并标注「市场安全隐患」', time: '2026-11-18 15:10' },
+        { node: '按责受理派单', operator: '张志国（街道管理员）', detail: '自动匹配派发至街道市场监管所 + 综合执法队，时限 24 小时', time: '2026-11-18 15:32' },
+        { node: '整改回传待复核', operator: '周雪（街道市场监管所）', detail: '已补齐进货台账并完成软管更换，回传验收照申请销号', time: '2026-11-19 08:45' }
       ]
     },
     {
       id: 'ev-3',
-      title: '八里庄北侧在建工地裸土防尘网破损扬尘',
-      category: '生态环保',
-      subType: '工地裸土扬尘与餐饮油烟',
+      title: '八里庄农贸市场北口减速带破损及交通标线模糊影响通行',
+      category: '公共安全隐患排查',
+      subType: '交通安全隐患',
       community: '八里庄社区',
       grid: '第三网格',
-      address: '八里庄社区 · 天衢东路北侧待建地块东角',
+      address: '八里庄社区 · 天衢东路农贸市场北口人行横道',
       lat: 37.4614,
       lng: 116.3665,
       reporter: '陈晓',
-      owner: '街道生态环境办 + 综合执法队',
+      owner: '辖区交警中队 + 街道市政养护队',
       stage: '处置中',
-      urgency: '一般',
+      source: '网格自报',
+      handleMode: '上报协调',
+      urgency: '紧急',
       deadlineHours: 24,
-      elapsedHours: 26.5,
+      elapsedHours: 25.5,
       createdAt: '2026-11-18 09:05',
-      description: '大风天气导致施工区域约 420 平方米裸土防尘网掀翻，存在扬尘污染风险。',
-      beforePhoto: buildScenePhoto({ scene: 'before', title: '工地裸土防尘网破损', location: '八里庄社区 · 天衢东路北侧', time: '2026-11-18 09:05', person: '网格员 陈晓' }),
+      description: '早晚高峰行人及非机动车密集通行路段减速带翘起破损、路口警示灯故障，存在行人绊倒及刮擦交通隐患。',
+      beforePhoto: buildScenePhoto({ scene: 'before', title: '路口减速带破损及交通设施故障', location: '八里庄社区 · 农贸市场北口', time: '2026-11-18 09:05', person: '网格员 陈晓' }),
       afterPhoto: '',
+      returned: false,
       returnReason: '',
       reminded: true,
       history: [
-        { node: '现场直报', operator: '陈晓', detail: '定位标注裸土位置并上传照片', time: '2026-11-18 09:05' },
-        { node: '权责自动派单', operator: '张志国', detail: '派发至街道生态环境办与综合执法队联合处置', time: '2026-11-18 09:30' },
-        { node: '红牌超时督办', operator: '系统自动预警', detail: '已超出 24 小时办结时限，自动亮红牌推送街道值班领导', time: '2026-11-19 09:30' }
+        { node: '掌上网格直报', operator: '陈晓', detail: '归类「交通安全隐患」并定位标注', time: '2026-11-18 09:05' },
+        { node: '按责受理派单', operator: '张志国', detail: '派发至辖区交警中队 + 街道市政养护队联合抢修', time: '2026-11-18 09:30' },
+        { node: '红牌超时督办', operator: '系统自动预警', detail: '已超出 24 小时办结时限，自动亮红牌推送街道分管领导', time: '2026-11-19 09:30' }
       ]
     },
     {
       id: 'ev-4',
-      title: '德馨社区华庭小区夜间装修噪声邻里纠纷',
-      category: '矛盾纠纷',
-      subType: '邻里噪声与公共空间争议',
-      community: '德馨社区',
+      title: '赵辛社区老旧小区东侧院墙裂缝及护栏松动人身安全隐患',
+      category: '公共安全隐患排查',
+      subType: '人身安全隐患',
+      community: '赵辛社区',
       grid: '第一网格',
-      address: '德馨社区 · 崇德公馆 5 号楼 1 单元 302 室',
-      lat: 37.4622,
-      lng: 116.3544,
-      reporter: '李敏',
-      owner: '待分派',
-      stage: '待补充',
-      urgency: '一般',
-      deadlineHours: 48,
-      elapsedHours: 5.0,
-      createdAt: '2026-11-19 07:40',
-      description: '楼下居民反映昨晚 22:30 仍有敲击施工声影响老人休息，希望社区联合调解。',
-      beforePhoto: buildScenePhoto({ scene: 'before', title: '居民反映夜间装修扰民', location: '德馨社区 · 崇德公馆5号楼', time: '2026-11-19 07:40', person: '网格员 李敏' }),
+      address: '赵辛社区 · 东侧老旧院落围墙与公共通道处',
+      lat: 37.4375,
+      lng: 116.3514,
+      reporter: '高翔',
+      owner: '街道城建办 + 属地社区应急组',
+      stage: '处置中',
+      source: '网格自报',
+      handleMode: '上报协调',
+      urgency: '紧急',
+      deadlineHours: 12,
+      elapsedHours: 6.4,
+      createdAt: '2026-11-19 07:30',
+      description: '巡查发现老楼东侧院墙出现明显纵向裂缝，临近居民通道的防护围栏底座锈蚀松动，已先期拉设警戒带并上报城建办加固维修。',
+      beforePhoto: buildScenePhoto({ scene: 'before', title: '老旧院墙裂缝与围栏松动隐患', location: '赵辛社区 · 东侧老旧院落', time: '2026-11-19 07:30', person: '网格员 高翔' }),
       afterPhoto: '',
-      returnReason: '请补充核实涉及业主联系方式及物业已告知情况说明，便于调解员同步介入。',
+      returned: false,
+      returnReason: '',
       reminded: false,
       history: [
-        { node: '现场直报', operator: '李敏', detail: '登记居民反映情况', time: '2026-11-19 07:40' },
-        { node: '受理退回补充', operator: '周建国（德馨社区管理员）', detail: '退回意见：请补充核实涉及业主联系方式及物业已告知情况说明', time: '2026-11-19 08:15' }
+        { node: '掌上网格直报', operator: '高翔', detail: '归类「人身安全隐患」，已现场设置警戒线防靠近', time: '2026-11-19 07:30' },
+        { node: '按责受理派单', operator: '张志国', detail: '派发街道城建办 12 小时内现场排险加固', time: '2026-11-19 07:55' }
       ]
     },
     {
       id: 'ev-5',
-      title: '星凯国际广场西侧非机动车棚夜间照明故障',
-      category: '物业服务',
-      subType: '小区电梯停运/路灯照明故障',
-      community: '星凯社区',
-      grid: '第二网格',
-      address: '星凯社区 · 星凯国际广场西侧集中充电棚',
-      lat: 37.4468,
-      lng: 116.3502,
-      reporter: '刘洋',
-      owner: '街道物业监管办 + 小区物业处',
-      stage: '已办结',
-      urgency: '一般',
-      deadlineHours: 36,
-      elapsedHours: 6.4,
-      createdAt: '2026-11-17 19:20',
-      description: '集中充电棚 3 盏照明灯熄灭，夜间居民充电存取不便。',
-      beforePhoto: buildScenePhoto({ scene: 'before', title: '充电棚照明熄灭', location: '星凯社区 · 星凯国际广场', time: '2026-11-17 19:20', person: '网格员 刘洋' }),
-      afterPhoto: buildScenePhoto({ scene: 'after', title: '照明电路修复亮灯验收', location: '星凯社区 · 星凯国际广场', time: '2026-11-18 09:40', person: '星凯物业电工组' }),
+      title: '德馨社区重点人员（“三失一偏”脱敏对象）情绪反常预警上报',
+      category: '重点人员协管',
+      subType: '“三失一偏”人员轨迹掌握与反常预警',
+      recordType: 'patrol_clue',
+      extraData: {
+        targetLabel: '“三失一偏”群体 · 编号 DX-K07（已脱敏）',
+        riskStatus: '发现反常行为·红色预警',
+        policeLinked: true
+      },
+      community: '德馨社区',
+      grid: '第一网格',
+      address: '德馨社区 · 第一网格片区（脱敏展示）',
+      lat: 37.4622,
+      lng: 116.3544,
+      reporter: '李敏',
+      owner: '街道综治维稳专班 + 辖区派出所',
+      stage: '处置中',
+      source: '网格自报',
+      handleMode: '上报协调',
+      escalateTo: '街道综治分管领导 + 辖区派出所',
+      ccLeaders: ['周建国（德馨社区书记）', '李建明（街道综治分管领导）', '陈秀华（街道网格办主任）'],
+      urgency: '紧急',
+      deadlineHours: 4,
+      elapsedHours: 1.8,
+      createdAt: '2026-11-19 09:50',
+      description: '【隐私脱敏】例行走访掌握第一网格重点协管对象（编号 DX-K07，属“三失一偏”群体）近期因债务纠纷出现情绪失衡及扬言滋事苗头，已按保密口径直报综治中心与社区民警同步介入疏导。',
+      beforePhoto: buildScenePhoto({ scene: 'before', title: '重点人员协管走访留痕（已脱敏）', location: '德馨社区 · 第一网格（脱敏）', time: '2026-11-19 09:50', person: '网格员 李敏' }),
+      afterPhoto: '',
+      returned: false,
       returnReason: '',
       reminded: false,
       history: [
-        { node: '现场直报', operator: '刘洋', detail: '晚间巡查发现照明熄灭', time: '2026-11-17 19:20' },
-        { node: '按责派单', operator: '张志国', detail: '派发至星凯物业工程部限时检修', time: '2026-11-17 19:45' },
-        { node: '整改完成回传', operator: '星凯物业处', detail: '更换损坏空气开关与灯管 3 组', time: '2026-11-18 09:40' },
-        { node: '复核通过归档', operator: '张志国（街道管理员）', detail: '双图水印比对合格，已归档入达梦信创库', time: '2026-11-18 10:15' }
+        { node: '掌上网格红色预警上报', operator: '李敏（德馨社区第一网格）', detail: '发现重点人员反常苗头，触发 4 小时应急联动通道并脱敏入库', time: '2026-11-19 09:50' },
+        { node: '警网联合介入', operator: '李建明（街道综治分管领导）', detail: '已调度社区民警、心理辅导员与网格长上门安抚稳控', time: '2026-11-19 10:08' }
       ]
     },
     {
       id: 'ev-6',
-      title: '堤口片区低洼路段雨水箅子落叶淤堵隐患',
-      category: '生态环保',
-      subType: '河湖漂浮物与易涝口淤堵',
+      title: '堤口片区城中村出租屋群租异常及疑似非法加工线索协报',
+      category: '治安防范协管',
+      subType: '疑似传销非法加工及涉邪教线索',
+      recordType: 'patrol_clue',
+      extraData: {
+        targetLabel: '城乡结合部出租院落（脱敏）',
+        riskStatus: '违法犯罪线索·警网直报',
+        policeLinked: true
+      },
       community: '堤口社区',
       grid: '第一网格',
-      address: '堤口社区 · 岔河东大道与三八东路交口低洼点',
+      address: '堤口社区 · 西北侧城乡结合部出租院落（脱敏）',
       lat: 37.4479,
       lng: 116.3404,
       reporter: '王琪',
-      owner: '街道市政水利养护队',
-      stage: '待派单',
+      owner: '待分派',
+      stage: '待受理',
+      source: '网格自报',
+      handleMode: '上报协调',
+      escalateTo: '辖区派出所 + 市场监管联合核查组',
+      ccLeaders: ['孙雅琴（堤口社区书记）', '李建明（街道综治分管领导）'],
       urgency: '紧急',
-      deadlineHours: 12,
+      deadlineHours: 6,
       elapsedHours: 2.1,
       createdAt: '2026-11-19 10:12',
-      description: '易涝积水监测点周边雨水箅子被落叶杂物覆盖，需雨前完成清掏疏通。',
-      beforePhoto: buildScenePhoto({ scene: 'before', title: '易涝点雨水箅子淤堵', location: '堤口社区 · 岔河东大道交口', time: '2026-11-19 10:12', person: '网格员 王琪' }),
+      description: '巡查流动人口和出租房屋时，发现某民宅近期夜间频繁进出无牌货车、租户信息与房东申报用途不符，疑似无证小作坊非法加工，已按治安协管职责第一时间上报派出所与执法队核查。',
+      beforePhoto: buildScenePhoto({ scene: 'before', title: '城中村出租院落治安巡查线索', location: '堤口社区 · 城乡结合部', time: '2026-11-19 10:12', person: '网格员 王琪' }),
       afterPhoto: '',
+      returned: false,
       returnReason: '',
       reminded: false,
       history: [
-        { node: '现场直报', operator: '王琪', detail: '巡查易涝点位上报', time: '2026-11-19 10:12' },
-        { node: '社区审核受理', operator: '孙雅琴', detail: '核实属实，提请街道统筹派单', time: '2026-11-19 10:28' }
+        { node: '掌上网格治安线索直报', operator: '王琪', detail: '归类「治安防范协管」，不擅自入室执法，已将定位线索同步警网联勤中心', time: '2026-11-19 10:12' }
       ]
     },
     {
       id: 'ev-7',
-      title: '泰和·名仕馨港东门沿街商铺门前占道堆物劝导',
-      category: '矛盾纠纷',
-      subType: '邻里噪声与公共空间争议',
-      community: '泰和社区',
-      grid: '第二网格',
-      address: '泰和社区 · 泰和·名仕馨港东门商业街 8 号',
-      lat: 37.4358,
-      lng: 116.3586,
-      reporter: '张伟',
-      owner: '社区综合治理组',
-      stage: '已办结',
+      title: '德馨社区崇德公馆楼上漏水引发邻里纠纷（退回补充）',
+      category: '矛盾纠纷排查化解',
+      subType: '婚姻家庭与邻里关系纠纷',
+      community: '德馨社区',
+      grid: '第一网格',
+      address: '德馨社区 · 崇德公馆 5 号楼 1 单元',
+      lat: 37.4596,
+      lng: 116.3446,
+      reporter: '李敏',
+      owner: '待分派',
+      stage: '待受理',
+      source: '网格自报',
+      handleMode: '上报协调',
       urgency: '一般',
       deadlineHours: 48,
-      elapsedHours: 4.5,
-      createdAt: '2026-11-17 14:15',
-      description: '建材商铺在盲道堆放瓷砖影响通行，经网格员联合劝导已完成清运。',
-      beforePhoto: buildScenePhoto({ scene: 'before', title: '商铺占压盲道堆放建材', location: '泰和社区 · 泰和·名仕馨港东门', time: '2026-11-17 14:15', person: '网格员 张伟' }),
-      afterPhoto: buildScenePhoto({ scene: 'after', title: '盲道清空恢复通行', location: '泰和社区 · 泰和·名仕馨港东门', time: '2026-11-17 18:10', person: '泰和社区治理组' }),
-      returnReason: '',
+      elapsedHours: 5.0,
+      createdAt: '2026-11-19 07:40',
+      description: '楼下居民反映卫生间吊顶渗水与楼上业主就维修赔偿未达成一致，情绪较激动，申请社区人民调解委员会介入调解。',
+      beforePhoto: buildScenePhoto({ scene: 'before', title: '邻里渗水矛盾现场核实', location: '德馨社区 · 崇德公馆5号楼', time: '2026-11-19 07:40', person: '网格员 李敏' }),
+      afterPhoto: '',
+      returned: true,
+      returnReason: '请补充核实双方已沟通次数及物业出具的渗水点位初查单，便于调解员现场定责。',
       reminded: false,
       history: [
-        { node: '现场直报', operator: '张伟', detail: '巡查上报占道堆物', time: '2026-11-17 14:15' },
-        { node: '复核通过归档', operator: '张志国', detail: '已清理完毕并归档', time: '2026-11-17 18:45' }
+        { node: '掌上网格上报', operator: '李敏', detail: '登记邻里渗水纠纷申请社区调解', time: '2026-11-19 07:40' },
+        { node: '退回补充材料', operator: '周建国（德馨社区书记）', detail: '退回意见：请补充核实双方已沟通次数及物业渗水点位初查单', time: '2026-11-19 08:15' }
       ]
     },
     {
       id: 'ev-8',
-      title: '岳庄林地边缘杂草枯枝防火隐患点清理',
-      category: '安全生产',
-      subType: '九小场所燃气与消防隐患',
-      community: '岳庄社区',
-      grid: '第一网格',
-      address: '岳庄社区 · 东侧防护林带防火隐患点',
-      lat: 37.4222,
-      lng: 116.3604,
-      reporter: '赵磊',
-      owner: '街道应急管理办',
-      stage: '处置中',
-      urgency: '紧急',
-      deadlineHours: 24,
-      elapsedHours: 17.5,
-      createdAt: '2026-11-18 16:40',
-      description: '秋冬风干物燥，林缘堆积枯枝杂草，存在野外用火引燃隐患，已组织清运。',
-      beforePhoto: buildScenePhoto({ scene: 'before', title: '林缘枯枝杂草防火隐患', location: '岳庄社区 · 东侧防护林带', time: '2026-11-18 16:40', person: '网格员 赵磊' }),
-      afterPhoto: '',
-      returnReason: '',
-      reminded: false,
-      history: [
-        { node: '现场直报', operator: '赵磊', detail: '秋冬防火专项巡查发现', time: '2026-11-18 16:40' },
-        { node: '权责派单', operator: '张志国', detail: '派发街道应急管理办与岳庄社区联勤清运', time: '2026-11-18 17:02' }
-      ]
-    },
-    {
-      id: 'ev-9',
-      title: '小温社区众望家园单元门禁损坏维修',
-      category: '物业服务',
-      subType: '小区电梯停运/路灯照明故障',
-      community: '小温社区',
-      grid: '第一网格',
-      address: '小温社区 · 锦华众望家园 2 号楼 1 单元',
-      lat: 37.4374,
-      lng: 116.365,
-      reporter: '温涛',
-      owner: '街道物业监管办 + 托底物业',
-      stage: '已办结',
-      source: '12345热线',
-      urgency: '一般',
-      deadlineHours: 24,
-      elapsedHours: 11.2,
-      createdAt: '2026-11-16 10:15',
-      description: '12345 热线转办：单元门闭门器松动无法自动闭合，已维修加固。',
-      beforePhoto: buildScenePhoto({ scene: 'before', title: '单元门禁闭门器松动', location: '小温社区 · 众望家园2号楼', time: '2026-11-16 10:15', person: '网格员 温涛' }),
-      afterPhoto: buildScenePhoto({ scene: 'after', title: '闭门器更换修复', location: '小温社区 · 众望家园2号楼', time: '2026-11-16 20:50', person: '托底物业维修班' }),
-      returnReason: '',
-      reminded: false,
-      history: [
-        { node: '12345热线派单', operator: '系统自动接入', detail: '12345 工单下发，限定 24 小时办结', time: '2026-11-16 10:15' },
-        { node: '复核通过归档', operator: '张志国', detail: '已验收结案并回传热线平台', time: '2026-11-16 21:20' }
-      ]
-    },
-    {
-      id: 'ev-10',
-      title: '畅和产业社区鑫源国际大厦消防通道巡查自办闭环',
-      category: '安全生产',
-      subType: '高层楼道消防通道占用',
-      community: '畅和产业社区',
-      grid: '商务楼宇一网格',
-      address: '畅和产业社区 · 鑫源国际大厦 4 层公共连廊',
-      lat: 37.44917,
-      lng: 116.35917,
-      reporter: '宋敏',
+      title: '泰和社区东门商铺与居民停车摩擦现场就地调解闭环',
+      category: '矛盾纠纷排查化解',
+      subType: '房产物业与公共空间纠纷',
+      community: '泰和社区',
+      grid: '第二网格',
+      address: '泰和社区 · 泰和·名仕馨港东门商业街',
+      lat: 37.4358,
+      lng: 116.3586,
+      reporter: '张伟',
       owner: '网格员现场自办闭环',
       stage: '已办结',
       source: '网格自报',
       handleMode: '自办闭环',
-      ccLeaders: ['宋明辉（产业社区书记）', '张志国（街道领导）'],
+      ccLeaders: ['李文博（泰和社区书记）', '李建明（街道综治分管领导）'],
       urgency: '一般',
-      deadlineHours: 24,
-      elapsedHours: 1.4,
-      createdAt: '2026-11-19 10:20',
-      description: '巡楼发现装修物料临时堆放于疏散口旁，网格员联合楼宇物业当场督促清运完毕并拍照闭环，已抄送社区书记知晓。',
-      beforePhoto: buildScenePhoto({ scene: 'before', title: '商务楼宇疏散口物料堆放', location: '畅和产业社区 · 鑫源国际4层', time: '2026-11-19 10:20', person: '楼宇网格员 宋敏' }),
-      afterPhoto: buildScenePhoto({ scene: 'after', title: '现场清运恢复畅通', location: '畅和产业社区 · 鑫源国际4层', time: '2026-11-19 11:35', person: '楼宇网格员 宋敏' }),
+      deadlineHours: 36,
+      elapsedHours: 1.2,
+      createdAt: '2026-11-19 08:30',
+      description: '临街商铺卸货临时占用小区出入口与业主产生口角，网格员当场介入劝导并划定错峰卸货时段，小矛盾就地化解闭环。',
+      beforePhoto: buildScenePhoto({ scene: 'before', title: '商铺卸货停车摩擦现场', location: '泰和社区 · 名仕馨港东门', time: '2026-11-19 08:30', person: '网格员 张伟' }),
+      afterPhoto: buildScenePhoto({ scene: 'after', title: '双方握手言和恢复通行', location: '泰和社区 · 名仕馨港东门', time: '2026-11-19 09:40', person: '网格员 张伟' }),
+      returned: false,
       returnReason: '',
       reminded: false,
       history: [
-        { node: '网格员自办闭环', operator: '宋敏（畅和产业社区）', detail: '当场协调物业清运并附前后照闭环，同步抄送社区书记与分管领导', time: '2026-11-19 11:35' }
+        { node: '小矛盾就地调解闭环', operator: '张伟（泰和社区第二网格）', detail: '现场调解达成错峰装卸共识并拍照留痕闭环，抄送社区书记知晓', time: '2026-11-19 09:40' }
       ]
     },
     {
-      id: 'ev-10b',
-      title: '【12345热线】八里庄农贸市场北门占道卸货及消防通道隐患',
-      category: '安全生产',
-      subType: '九小场所燃气与消防隐患',
+      id: 'ev-9',
+      title: '【12345热线】八里庄农贸市场北门占道卸货及私拉电线充电',
+      category: '公共安全隐患排查',
+      subType: '消防安全隐患',
       community: '八里庄社区',
       grid: '第一网格',
       address: '八里庄社区 · 八里庄农贸市场北门商户区',
@@ -946,53 +1223,105 @@ export function createInitialState() {
       description: '12345 热线转办：早市期间冷链货车临时占压消防通道且商户私拉接线板，需 24 小时内整改并回传现场照片。',
       beforePhoto: buildScenePhoto({ scene: 'before', title: '农贸市场占道与私拉电线', location: '八里庄社区 · 八里庄农贸市场', time: '2026-11-19 08:10', person: '网格员 王琪' }),
       afterPhoto: '',
+      returned: false,
       returnReason: '',
       reminded: false,
       history: [
         { node: '12345热线派单', operator: '12345政务热线接口', detail: '工单号 12345-20261202-0184，限定 24 小时办结，自动抄送社区书记与街道网格办', time: '2026-11-19 08:10' },
-        { node: '现场拍照回传进展', operator: '王琪（八里庄第一网格）', detail: '已联合市场管理方劝离违停货车，正在督促商户更换合规防雨插座', time: '2026-11-19 10:40' }
+        { node: '现场处置回传进展', operator: '王琪（八里庄第一网格）', detail: '已联合市场管理方劝离违停货车，正在督促商户更换合规防雨插座', time: '2026-11-19 10:40' }
       ]
     },
     {
-      id: 'ev-10c',
-      title: '【12345热线】堤口小区北侧沿街餐饮油烟管道滴油扰民',
-      category: '生态环保',
-      subType: '工地裸土扬尘与餐饮油烟',
+      id: 'ev-10',
+      title: '【12345热线】堤口小区北侧沿街餐馆油烟扰民与食品卫生诉求',
+      category: '公共安全隐患排查',
+      subType: '市场安全隐患',
       community: '堤口社区',
       grid: '第一网格',
       address: '堤口社区 · 堤口北路临街底商 9 号',
       lat: 37.4481,
       lng: 116.3342,
       reporter: '王琪',
-      owner: '街道生态环境办 + 综合执法队',
-      stage: '待派单',
+      owner: '待分派',
+      stage: '待受理',
       source: '12345热线',
       hotlineNo: '12345-20261202-0211',
       handleMode: '上报协调',
-      escalateTo: '街道网格办统筹',
+      escalateTo: '街道市场监管所 + 综合执法队',
       ccLeaders: ['孙雅琴（堤口社区书记）', '李建明（街道综治分管领导）', '陈秀华（街道网格办主任）'],
       urgency: '紧急',
       deadlineHours: 24,
       elapsedHours: 20.6,
       createdAt: '2026-11-18 14:20',
-      description: '12345 市民热线急件：楼上居民反映底商排烟管道接口漏油并伴有异味，距 24 小时刚性办结时限仅剩 3.4 小时，需加急联动现场处置。',
-      beforePhoto: buildScenePhoto({ scene: 'before', title: '临街餐饮排烟管漏油扰民', location: '堤口社区 · 堤口北路9号底商', time: '2026-11-18 14:20', person: '网格员 王琪' }),
+      description: '12345 市民热线急件：居民反映底商餐饮排烟接口漏油且后厨卫生不达标，距 24 小时刚性办结时限不足 4 小时，需加急联动处置。',
+      beforePhoto: buildScenePhoto({ scene: 'before', title: '沿街餐饮油烟与卫生核查', location: '堤口社区 · 堤口北路9号底商', time: '2026-11-18 14:20', person: '网格员 王琪' }),
       afterPhoto: '',
+      returned: false,
       returnReason: '',
       reminded: true,
       history: [
-        { node: '12345热线派单', operator: '12345政务热线接口', detail: '工单号 12345-20261202-0211，限定 24 小时办结，自动抄送社区书记与综治分管领导', time: '2026-11-18 14:20' },
+        { node: '12345热线接入', operator: '12345政务热线接口', detail: '工单号 12345-20261202-0211，限定 24 小时办结，自动抄送社区书记与综治分管领导', time: '2026-11-18 14:20' },
         { node: '临近24h黄牌预警', operator: '系统自动督办', detail: '已耗时 20.6 小时，距 24 小时办结时限不足 4 小时，系统亮黄牌督办', time: '2026-11-19 10:55' }
       ]
     },
     {
-      id: 'ev-10d',
-      title: '德馨社区崇德公馆单元门口电动车乱停放现场劝改闭环',
-      category: '物业服务',
-      subType: '小区电梯停运/路灯照明故障',
+      id: 'ev-10b',
+      title: '畅和产业社区鑫源国际大厦 12 层入驻企业信息采集更新',
+      category: '基础信息采集维护',
+      subType: '实有单位与重点场所采集',
+      recordType: 'data_update',
+      extraData: {
+        subKind: 'building',
+        buildingName: '鑫源国际大厦',
+        unitLabel: '12层 · 商务办公层',
+        changeType: '企业信息更新',
+        changes: [
+          { field: '入驻企业', before: '天衢智创科技工作室', after: '德州智联数字科技有限公司' },
+          { field: '在岗员工', before: '24 人', after: '38 人' },
+          { field: '经营状态', before: '装修筹备', after: '正常在营' }
+        ],
+        note: '现场走访核验营业执照与安全责任人信息，已同步写回三维地图楼宇一楼一档。'
+      },
+      community: '畅和产业社区',
+      grid: '商务楼宇一网格',
+      address: '畅和产业社区 · 鑫源国际大厦 12 层',
+      lat: 37.44917,
+      lng: 116.35917,
+      reporter: '宋敏',
+      owner: '网格员现场更新楼栋档案',
+      stage: '已办结',
+      source: '网格自报',
+      handleMode: '自办闭环',
+      ccLeaders: ['宋明辉（畅和产业社区书记）', '陈秀华（街道网格办主任）'],
+      urgency: '一般',
+      deadlineHours: 24,
+      elapsedHours: 1.1,
+      createdAt: '2026-11-19 10:20',
+      description: '读取并更新【鑫源国际大厦 · 12层】入驻企业档案：德州智联数字科技有限公司（员工 38 人，正常在营），已同步写回地图楼栋数据。',
+      beforePhoto: '',
+      afterPhoto: '',
+      returned: false,
+      returnReason: '',
+      reminded: false,
+      history: [
+        { node: '基础信息采集闭环', operator: '宋敏（畅和产业社区）', detail: '已同步更新实有单位 4 家、从业人员 28 人，自动计入月度工作台账', time: '2026-11-19 11:25' }
+      ]
+    },
+    {
+      id: 'ev-10c',
+      title: '德馨社区口袋公园开展“平安法治与防电信诈骗”入户宣传活动',
+      category: '法律法规政策宣传',
+      subType: '平安法治与治安防范知识宣传',
+      recordType: 'promo',
+      extraData: {
+        theme: '平安法治与治安防范知识宣传',
+        format: '广场宣讲',
+        audienceCount: 80,
+        materialCount: 65
+      },
       community: '德馨社区',
       grid: '第一网格',
-      address: '德馨社区 · 崇德公馆 2 号楼 1 单元门厅外',
+      address: '德馨社区 · 德馨口袋公园及沿街广场',
       lat: 37.4584,
       lng: 116.3422,
       reporter: '李敏',
@@ -1002,16 +1331,17 @@ export function createInitialState() {
       handleMode: '自办闭环',
       ccLeaders: ['周建国（德馨社区书记）', '陈秀华（街道网格办主任）'],
       urgency: '一般',
-      deadlineHours: 24,
-      elapsedHours: 0.6,
+      deadlineHours: 48,
+      elapsedHours: 0.8,
       createdAt: '2026-11-19 08:45',
-      description: '早间巡查发现 4 辆电动车违规停放单元出入口，网格员联系车主并协助物业规范挪至集中充电区，现场双图闭环并抄送社区书记知晓。',
-      beforePhoto: buildScenePhoto({ scene: 'before', title: '单元门口电动车占道停放', location: '德馨社区 · 崇德公馆2号楼', time: '2026-11-19 08:45', person: '网格员 李敏' }),
-      afterPhoto: buildScenePhoto({ scene: 'after', title: '规范停放充电区恢复畅通', location: '德馨社区 · 崇德公馆2号楼', time: '2026-11-19 09:20', person: '网格员 李敏' }),
+      description: '面向辖区老年群体与商户开展反诈防骗、平安家庭创建及文明公约现场宣讲，发放法治宣传折页 65 份，覆盖群众约 80 人次，现场留痕闭环。',
+      beforePhoto: buildScenePhoto({ scene: 'before', title: '平安法治与反诈宣传现场留痕', location: '德馨社区 · 德馨口袋公园', time: '2026-11-19 08:45', person: '网格员 李敏' }),
+      afterPhoto: '',
+      returned: false,
       returnReason: '',
       reminded: false,
       history: [
-        { node: '网格员自办闭环', operator: '李敏（德馨社区第一网格）', detail: '现场劝导挪车并上传前后对比照直接闭环，已抄送周建国（德馨社区书记）、陈秀华（街道网格办主任）', time: '2026-11-19 09:20' }
+        { node: '法治宣传留痕闭环', operator: '李敏（德馨社区第一网格）', detail: '上传现场宣讲照片并登记受众 80 人次，自动计入本月法治宣传工作量', time: '2026-11-19 09:30' }
       ]
     }
   ]
@@ -1020,6 +1350,7 @@ export function createInitialState() {
   seedEvents.forEach((ev, idx) => {
     if (!ev.source) ev.source = '网格自报'
     if (!ev.handleMode) ev.handleMode = ev.owner === '网格员现场自办闭环' ? '自办闭环' : '上报协调'
+    if (typeof ev.returned !== 'boolean') ev.returned = false
     if (!ev.ccLeaders || !ev.ccLeaders.length) {
       ev.ccLeaders = getDefaultCcForEvent(ev.community, ev.category, ev.source)
     }
@@ -1028,64 +1359,114 @@ export function createInitialState() {
     }
   })
 
-  // 本月已闭环归档典型事件（覆盖全街道 17+1 个真实社区，保证驾驶舱办结率与各社区下钻口径真实饱满）
+  // 本月已闭环归档典型事件（严格对齐 6 项基本职责并覆盖全街道 17+1 社区）
   const archivedClosedSeed = [
-    ['ev-11', '德馨社区金辰云河赋南门非机动车充电棚线路老化整治', '安全生产', '九小场所燃气与消防隐患', '德馨社区', '第二网格', 37.4549, 116.3398, '李敏', '街道应急管理办', 5.2, '2026-11-15 10:12', '网格自报'],
-    ['ev-12', '德馨社区沿街早餐店油烟净化滤网清洗核验', '生态环保', '工地裸土扬尘与餐饮油烟', '德馨社区', '第一网格', 37.4561, 116.3481, '李敏', '街道生态环境办', 7.4, '2026-11-14 08:50', '12345热线'],
-    ['ev-13', '绿城社区百合花园地下车库排水泵异响检修闭环', '物业服务', '小区电梯停运/路灯照明故障', '绿城社区', '第一网格', 37.4560, 116.3580, '陈涛', '街道物业监管办', 9.1, '2026-11-13 14:20', '12345热线'],
-    ['ev-14', '八里庄社区农贸市场商铺消防栓水压联合维保', '安全生产', '高层楼道消防通道占用', '八里庄社区', '第一网格', 37.4565, 116.3528, '王琪', '街道应急管理办', 6.8, '2026-11-15 09:40', '网格自报'],
-    ['ev-15', '蔚嘉社区嘉诚尚东商铺装卸货噪声调处', '矛盾纠纷', '邻里噪声与公共空间争议', '蔚嘉社区', '第一网格', 37.4522, 116.3423, '许明', '社区人民调解委员会', 11.5, '2026-11-12 16:05', '12345热线'],
-    ['ev-16', '杨庄社区老年活动室配电箱漏保升级整改', '安全生产', '九小场所燃气与消防隐患', '杨庄社区', '第一网格', 37.4519, 116.3523, '赵磊', '街道应急管理办', 4.6, '2026-11-15 15:10', '网格自报'],
-    ['ev-17', '簸箕刘社区盛和景园B区绿化带枯枝清运及补植修复', '生态环保', '工地裸土扬尘与餐饮油烟', '簸箕刘社区', '第二网格', 37.4425, 116.3665, '刘强', '街道生态环境办', 8.3, '2026-11-11 10:30', '网格自报'],
-    ['ev-18', '堤口社区岔河东路临街汽修店危废暂存规范整改', '生态环保', '工地裸土扬尘与餐饮油烟', '堤口社区', '第二网格', 37.4438, 116.3349, '张强', '街道生态环境办', 10.2, '2026-11-14 11:15', '12345热线'],
-    ['ev-19', '香港城社区东海香港城7号楼无障碍扶手加装协调', '矛盾纠纷', '邻里噪声与公共空间争议', '香港城社区', '第一网格', 37.4326, 116.3465, '王琳', '社区综合治理组', 14.0, '2026-11-10 09:00', '12345热线'],
-    ['ev-20', '星凯国际写字楼 B 座客梯维保告警现场复核', '物业服务', '小区电梯停运/路灯照明故障', '星凯社区', '第一网格', 37.4423, 116.3411, '刘洋', '街道物业监管办', 3.8, '2026-11-16 13:45', '12345热线'],
-    ['ev-21', '畅和产业社区金华茶城商户燃气报警器专项排查', '安全生产', '九小场所燃气与消防隐患', '畅和产业社区', '商务楼宇二网格', 37.4505, 116.3666, '宋敏', '街道应急管理办', 6.5, '2026-11-14 19:10', '网格自报'],
-    ['ev-22', '尚德社区高地世纪城沿线非机动车停车线施划疏导', '物业服务', '小区电梯停运/路灯照明故障', '尚德社区', '第一网格', 37.4435, 116.3538, '马芳', '街道市政养护队', 7.9, '2026-11-15 08:25', '网格自报'],
-    ['ev-23', '尚德社区邻里渗水维修费用分摊人民调解结案', '矛盾纠纷', '邻里噪声与公共空间争议', '尚德社区', '第二网格', 37.4414, 116.3530, '马芳', '社区人民调解委员会', 16.4, '2026-11-11 14:40', '12345热线'],
-    ['ev-24', '赵辛社区中天府北侧排灌渠漂浮物清淤维护', '生态环保', '河湖漂浮物与易涝口淤堵', '赵辛社区', '第一网格', 37.4371, 116.3510, '高翔', '街道市政水利养护队', 6.1, '2026-11-13 09:20', '网格自报'],
-    ['ev-25', '泰和·名仕馨港 11 号楼电动车入户充电隐患劝改闭环', '安全生产', '高层楼道消防通道占用', '泰和社区', '第一网格', 37.4360, 116.3384, '张伟', '街道应急管理办', 4.2, '2026-11-16 17:30', '网格自报'],
-    ['ev-26', '锦绣社区阳光城东侧路灯断电抢修亮灯', '物业服务', '小区电梯停运/路灯照明故障', '锦绣社区', '第二网格', 37.4368, 116.3301, '郑涛', '街道物业监管办', 5.5, '2026-11-15 18:40', '12345热线'],
-    ['ev-27', '明德社区德州壹号院周边占道流动摊点联合劝离', '矛盾纠纷', '邻里噪声与公共空间争议', '明德社区', '第一网格', 37.4249, 116.3352, '韩雪', '综合执法队', 3.2, '2026-11-16 16:50', '12345热线'],
-    ['ev-28', '岳庄社区岳庄新村快递驿站灭火器过期更换验收', '安全生产', '九小场所燃气与消防隐患', '岳庄社区', '第二网格', 37.4245, 116.3537, '曹明', '街道应急管理办', 7.0, '2026-11-14 10:15', '网格自报'],
-    ['ev-29', '郭家庵社区农贸市场周边消防通道清理及环境整治', '生态环保', '工地裸土扬尘与餐饮油烟', '郭家庵社区', '第一网格', 37.4206, 116.3661, '郭亮', '街道生态环境办', 6.4, '2026-11-13 15:00', '网格自报'],
-    ['ev-30', '畅和产业社区东汇大厦入驻企业用电安全复检闭环', '安全生产', '九小场所燃气与消防隐患', '畅和产业社区', '商务楼宇一网格', 37.4492, 116.3616, '宋敏', '网格员现场自办闭环', 2.8, '2026-11-16 11:30', '网格自报']
-  ].map(([id, title, category, subType, community, grid, lat, lng, reporter, owner, elapsedHours, createdAt, source], idx) => ({
-    id,
-    title,
-    category,
-    subType,
-    community,
-    grid,
-    address: `${community} · ${grid}责任片区`,
-    lat,
-    lng,
-    reporter,
-    source: source || '网格自报',
-    hotlineNo: source === '12345热线' ? `12345-20261115-0${String(310 + idx)}` : '',
-    handleMode: owner === '网格员现场自办闭环' ? '自办闭环' : '上报协调',
-    ccLeaders: getDefaultCcForEvent(community, category, source || '网格自报'),
-    owner,
-    stage: '已办结',
-    urgency: source === '12345热线' || category === '安全生产' ? '紧急' : '一般',
-    deadlineHours: source === '12345热线' ? 24 : category === '安全生产' ? 24 : 36,
-    elapsedHours,
-    createdAt,
-    description: source === '12345热线'
-      ? `12345 市民热线转办（24h 刚性时限），由网格员 ${reporter} 现场核查并联动 ${owner} 按期办结归档。`
-      : owner === '网格员现场自办闭环'
-        ? `网格员 ${reporter} 一线巡查发现并现场自行处理闭环，已上传前后双图验收并抄送社区书记知晓。`
-        : `网格员 ${reporter} 常规巡查发现并现场留痕上报，经 ${owner} 按权责清单限期处置，已完成双图验收归档。`,
-    beforePhoto: buildScenePhoto({ scene: 'before', title, location: `${community} · ${grid}`, time: createdAt, person: `网格员 ${reporter}` }),
-    afterPhoto: buildScenePhoto({ scene: 'after', title: `已整改验收：${title}`, location: `${community} · ${grid}`, time: createdAt, person: owner }),
-    returnReason: '',
-    reminded: false,
-    history: [
-      { node: '掌上网格直报', operator: reporter, detail: '巡查发现并同步现场水印定位照', time: createdAt },
-      { node: '按责派单处置', operator: owner, detail: '限期完成现场整治并回传验收凭证', time: createdAt },
-      { node: '复核通过归档', operator: '张志国（街道管理员）', detail: '双图比对验收合格，归档入达梦信创库', time: createdAt }
-    ]
-  }))
+    ['ev-11', '德馨社区金辰云河赋南门电动车飞线充电集中整治', '公共安全隐患排查', '消防安全隐患', '德馨社区', '第二网格', 37.4549, 116.3398, '李敏', '街道应急管理办', 5.2, '2026-11-15 10:12', '网格自报'],
+    ['ev-12', '德馨社区实有人口与出租屋变动台账月度核采更新', '基础信息采集维护', '实有人口与房屋信息更新', '德馨社区', '第一网格', 37.4561, 116.3481, '李敏', '网格员现场自办闭环', 1.4, '2026-11-14 08:50', '网格自报'],
+    ['ev-13', '绿城社区百合花园物业停车费争议联合调解结案', '矛盾纠纷排查化解', '房产物业与公共空间纠纷', '绿城社区', '第一网格', 37.4560, 116.3580, '陈涛', '街道物业监管办 + 社区调解组', 9.1, '2026-11-13 14:20', '12345热线'],
+    ['ev-14', '八里庄社区农贸市场商铺消防栓水压联合维保', '公共安全隐患排查', '消防安全隐患', '八里庄社区', '第一网格', 37.4565, 116.3528, '王琪', '街道应急管理办', 6.8, '2026-11-15 09:40', '网格自报'],
+    ['ev-15', '蔚嘉社区嘉诚尚东商铺装卸货噪声邻里纠纷调处', '矛盾纠纷排查化解', '婚姻家庭与邻里关系纠纷', '蔚嘉社区', '第一网格', 37.4522, 116.3423, '许明', '社区人民调解委员会', 11.5, '2026-11-12 16:05', '12345热线'],
+    ['ev-16', '杨庄社区老年活动室旧护栏加固及电路排险销号', '公共安全隐患排查', '人身安全隐患', '杨庄社区', '第一网格', 37.4519, 116.3523, '赵磊', '街道城建办', 4.6, '2026-11-15 15:10', '网格自报'],
+    ['ev-17', '簸箕刘社区城乡结合部流动人口与出租屋治安巡查留痕', '治安防范协管', '流动人口与出租房屋巡查', '簸箕刘社区', '第二网格', 37.4425, 116.3665, '刘强', '社区民警 + 社区网格站', 3.3, '2026-11-11 10:30', '网格自报'],
+    ['ev-18', '堤口社区沿街餐饮与食杂店假冒伪劣排查协报闭环', '公共安全隐患排查', '市场安全隐患', '堤口社区', '第二网格', 37.4438, 116.3349, '张强', '街道市场监管所', 10.2, '2026-11-14 11:15', '12345热线'],
+    ['ev-19', '香港城社区“平安家庭”法治宣传与文明公约入户宣讲', '法律法规政策宣传', '平安社区与平安家庭创建发动', '香港城社区', '第一网格', 37.4326, 116.3465, '王琳', '网格员现场自办闭环', 1.8, '2026-11-10 09:00', '网格自报'],
+    ['ev-20', '星凯国际广场西侧非机动车道井盖松动抢修加固', '公共安全隐患排查', '交通安全隐患', '星凯社区', '第一网格', 37.4423, 116.3411, '刘洋', '街道市政养护队', 3.8, '2026-11-16 13:45', '12345热线'],
+    ['ev-21', '畅和产业社区金华茶城商户食品经营及消防联合复检', '公共安全隐患排查', '市场安全隐患', '畅和产业社区', '商务楼宇二网格', 37.4505, 116.3666, '宋敏', '街道市场监管所 + 应急办', 6.5, '2026-11-14 19:10', '网格自报'],
+    ['ev-22', '尚德社区高地世纪城路口交通护栏损坏修复闭环', '公共安全隐患排查', '交通安全隐患', '尚德社区', '第一网格', 37.4435, 116.3538, '马芳', '辖区交警中队 + 市政养护队', 7.9, '2026-11-15 08:25', '网格自报'],
+    ['ev-23', '尚德社区特殊群体（社区矫正对象·脱敏）例行走访无异常', '重点人员协管', '特殊群体（刑释/社矫/精神障碍/重点青少年）走访', '尚德社区', '第二网格', 37.4414, 116.3530, '马芳', '网格员现场自办闭环', 1.2, '2026-11-11 14:40', '网格自报'],
+    ['ev-24', '赵辛社区校园周边早晚高峰治安防范协管巡查留痕', '治安防范协管', '城乡结合部与校园周边巡查', '赵辛社区', '第一网格', 37.4371, 116.3510, '高翔', '网格员现场自办闭环', 1.5, '2026-11-13 09:20', '网格自报'],
+    ['ev-25', '泰和·名仕馨港 11 号楼电动车入户充电隐患现场劝改闭环', '公共安全隐患排查', '消防安全隐患', '泰和社区', '第一网格', 37.4360, 116.3384, '张伟', '网格员现场自办闭环', 1.2, '2026-11-16 17:30', '网格自报'],
+    ['ev-26', '锦绣社区社情民意收集：背街路灯增设诉求协调办结', '基础信息采集维护', '社情民意与治理诉求上报', '锦绣社区', '第二网格', 37.4368, 116.3301, '郑涛', '街道市政养护队', 5.5, '2026-11-15 18:40', '12345热线'],
+    ['ev-27', '明德社区装修工人劳资薪资争议联合调解化解', '矛盾纠纷排查化解', '劳动社保与劳资纠纷', '明德社区', '第一网格', 37.4249, 116.3352, '韩雪', '街道人社保障所 + 调解组', 8.2, '2026-11-16 16:50', '12345热线'],
+    ['ev-28', '岳庄社区重点信访群体常态走访与情绪稳控留痕（脱敏）', '重点人员协管', '涉军涉师涉医及信访重点群体走访', '岳庄社区', '第二网格', 37.4245, 116.3537, '曹明', '网格员现场自办闭环', 1.6, '2026-11-14 10:15', '网格自报'],
+    ['ev-29', '郭家庵社区老旧危房外墙剥落警示隔离与维修销号', '公共安全隐患排查', '人身安全隐患', '郭家庵社区', '第一网格', 37.4206, 116.3661, '郭亮', '街道城建办 + 属地社区', 6.4, '2026-11-13 15:00', '网格自报'],
+    ['ev-30', '畅和产业社区东汇大厦反诈普法与文明公约进楼宇宣传', '法律法规政策宣传', '核心价值观与文明公约宣传', '畅和产业社区', '商务楼宇一网格', 37.4492, 116.3616, '宋敏', '网格员现场自办闭环', 1.5, '2026-11-16 11:30', '网格自报']
+  ].map(([id, title, category, subType, community, grid, lat, lng, reporter, owner, elapsedHours, createdAt, source], idx) => {
+    const recordType =
+      category === '基础信息采集维护' && subType !== '社情民意与治理诉求上报' && source !== '12345热线'
+        ? 'data_update'
+        : category === '法律法规政策宣传'
+          ? 'promo'
+          : (category === '治安防范协管' || category === '重点人员协管')
+            ? 'patrol_clue'
+            : 'issue'
+    let extraData = null
+    if (recordType === 'data_update') {
+      extraData = {
+        subKind: 'building',
+        buildingName: `${community.replace('社区', '')}核心住宅 3 号楼`,
+        unitLabel: '一单元 · 402 室',
+        changeType: '人房动态更新',
+        changes: [
+          { field: '房屋状态', before: '空置', after: '出租' },
+          { field: '居住人数', before: '0 人', after: '2 人' }
+        ],
+        note: '入户核实新迁入流动务工租户 2 人，已同步更新地图楼栋房态与户室档案。'
+      }
+    } else if (recordType === 'promo') {
+      extraData = {
+        theme: subType,
+        format: idx % 2 === 0 ? '入户发放' : '楼宇宣讲',
+        audienceCount: 45 + (idx % 4) * 15,
+        materialCount: 40 + (idx % 3) * 15
+      }
+    } else if (recordType === 'patrol_clue') {
+      extraData = {
+        targetLabel: category === '重点人员协管' ? `${community}脱敏对象（编号 K-${10 + idx}）` : `${community} · ${subType}`,
+        riskStatus: '常态巡查/走访平稳无异常',
+        policeLinked: false
+      }
+    }
+    return {
+      id,
+      title,
+      category,
+      subType,
+      recordType,
+      extraData,
+      community,
+      grid,
+      address: category === '重点人员协管' ? `${community} · ${grid}（脱敏片区）` : `${community} · ${grid}责任片区`,
+      lat,
+      lng,
+      reporter,
+      source: source || '网格自报',
+      hotlineNo: source === '12345热线' ? `12345-20261115-0${String(310 + idx)}` : '',
+      handleMode: owner === '网格员现场自办闭环' ? '自办闭环' : '上报协调',
+      ccLeaders: getDefaultCcForEvent(community, category, source || '网格自报'),
+      owner,
+      stage: '已办结',
+      urgency: source === '12345热线' || category === '公共安全隐患排查' || category === '重点人员协管' ? '紧急' : '一般',
+      deadlineHours: source === '12345热线' ? 24 : category === '公共安全隐患排查' ? 24 : 36,
+      elapsedHours,
+      createdAt,
+      description: source === '12345热线'
+        ? `12345 市民热线转办（24h 刚性时限），归类「${category} / ${subType}」，由网格员 ${reporter} 现场核查并联动 ${owner} 按期办结归档。`
+        : recordType === 'data_update'
+          ? `更新【${extraData.buildingName} · ${extraData.unitLabel}】：${(extraData.changes || []).map((c) => `${c.field} ${c.before}→${c.after}`).join('，')}；${extraData.note}`
+          : recordType === 'promo'
+            ? `开展「${extraData.theme}」（${extraData.format}），覆盖群众 ${extraData.audienceCount} 人次，发放宣传资料 ${extraData.materialCount} 份。`
+            : recordType === 'patrol_clue'
+              ? `网格员 ${reporter} 完成「${extraData.targetLabel}」常态巡查走访，当前研判：${extraData.riskStatus}。`
+              : owner === '网格员现场自办闭环'
+                ? `网格员 ${reporter} 现场完成处置并上传前后对比照直接闭环。`
+                : `网格员 ${reporter} 现场发现上报，经 ${owner} 按权责清单限期处置，已完成双图验收归档。`,
+      beforePhoto: recordType === 'data_update'
+        ? ''
+        : buildScenePhoto({ scene: 'before', title, location: `${community} · ${grid}`, time: createdAt, person: `网格员 ${reporter}` }),
+      afterPhoto: recordType === 'issue'
+        ? buildScenePhoto({ scene: 'after', title: `已闭环验收：${title}`, location: `${community} · ${grid}`, time: createdAt, person: owner })
+        : '',
+      returned: false,
+      returnReason: '',
+      reminded: false,
+      history: [
+        { node: '掌上网格上报', operator: reporter, detail: `归类「${category} / ${subType}」，同步现场定位留痕`, time: createdAt },
+        { node: '处置与核验闭环', operator: owner, detail: '按权责清单完成处置并归档', time: createdAt },
+        { node: '复核归档', operator: '张志国（街道管理员）', detail: '复核通过，自动计入网格员月度工作量统计', time: createdAt }
+      ]
+    }
+  })
 
   seedEvents.push(...archivedClosedSeed)
 
@@ -1376,11 +1757,11 @@ export function createInitialState() {
   // 数据直达全功能引擎（覆盖 R24-R33）
   const dataDirect = {
     userGroups: [
-      { id: 'ug-1', name: '街道应急管理办', type: '职能科室', role: '管理员（授权全量）', members: ['张志国', '陈明'], ledgers: ['企业综合宽表'], reports: ['九小场所综合排查明细报表'] },
-      { id: 'ug-2', name: '街道市场监管所', type: '职能科室', role: '管理员（授权全量）', members: ['韩立峰', '周雪'], ledgers: ['企业综合宽表'], reports: ['九小场所综合排查明细报表'] },
-      { id: 'ug-3', name: '街道民政与关怀办', type: '职能科室', role: '管理员（授权全量）', members: ['孙慧', '张志国'], ledgers: ['独居长者关怀宽表'], reports: ['重点关怀对象月度核验报表'] },
-      { id: 'ug-4', name: '德馨社区网格填报组', type: '社区网格', role: '填报人（仅见本人）', members: ['李敏', '周建国'], ledgers: ['企业综合宽表', '独居长者关怀宽表'], reports: ['九小场所综合排查明细报表'] },
-      { id: 'ug-5', name: '堤口与八里庄填报组', type: '社区网格', role: '填报人（仅见本人）', members: ['王琪', '陈晓'], ledgers: ['企业综合宽表', '独居长者关怀宽表'], reports: ['九小场所综合排查明细报表'] }
+      { id: 'ug-1', name: '街道应急管理办', type: '职能科室', role: '管理员（授权全量）', canExport: true, members: ['张志国', '陈明'], ledgers: ['lg-ent'], reports: ['rpt-1'] },
+      { id: 'ug-2', name: '街道市场监管所', type: '职能科室', role: '管理员（授权全量）', canExport: true, members: ['韩立峰', '周雪'], ledgers: ['lg-ent'], reports: ['rpt-1'] },
+      { id: 'ug-3', name: '街道民政与关怀办', type: '职能科室', role: '管理员（授权全量）', canExport: true, members: ['孙慧', '张志国'], ledgers: ['lg-care'], reports: ['rpt-care'] },
+      { id: 'ug-4', name: '德馨社区网格填报组', type: '社区网格', role: '填报人（仅见本人）', canExport: true, members: ['李敏', '周建国'], ledgers: ['lg-ent', 'lg-care'], reports: ['rpt-1', 'rpt-care'] },
+      { id: 'ug-5', name: '堤口与八里庄填报组', type: '社区网格', role: '填报人（仅见本人）', canExport: false, members: ['王琪', '陈晓'], ledgers: ['lg-ent', 'lg-care'], reports: ['rpt-1'] }
     ],
     ledgers: [
       {
@@ -1430,6 +1811,7 @@ export function createInitialState() {
       {
         id: 'tk-market',
         name: '市监所 · 沿街商铺食品安全专项补充采集（仅采增量 3 列）',
+        mode: 'incremental',
         ledgerId: 'lg-ent',
         dept: '街道市场监管所',
         cycle: '月度循环',
@@ -1456,6 +1838,21 @@ export function createInitialState() {
         totalTarget: 15,
         doneCount: 14,
         remindedAt: '2026-11-18 17:10'
+      },
+      {
+        id: 'tk-care-nov',
+        name: '民政办 · 独居高龄长者 11 月入户关怀采集',
+        ledgerId: 'lg-care',
+        dept: '街道民政与关怀办',
+        cycle: '月度循环',
+        currentPeriod: '2026年11月',
+        deadline: '2026-11-30 18:00',
+        paused: false,
+        assignees: ['德馨社区', '泰和社区', '八里庄社区'],
+        fieldKeys: ['elderName', 'community', 'idCard', 'phone', 'visitDate', 'healthStatus'],
+        totalTarget: 12,
+        doneCount: 9,
+        remindedAt: ''
       },
       {
         id: 'tk-care-oct',
@@ -1635,6 +2032,72 @@ export function createInitialState() {
         history: [
           { time: '2026-10-18 10:15', operator: '张伟', action: '首次采集入库', taskName: '应急办 · 九小场所消防排查', changes: [{ field: '基础建档', oldVal: '空', newVal: '已建档' }] }
         ]
+      },
+      {
+        uid: 'UID-CARE-001',
+        ledgerId: 'lg-care',
+        createdBy: '李敏',
+        community: '德馨社区',
+        period: '2026年11月',
+        mergedTasksCount: 1,
+        deleted: false,
+        values: {
+          elderName: '张桂兰（82岁）',
+          community: '德馨社区',
+          idCard: '371402194403121822',
+          phone: '13853416601',
+          visitDate: '2026-11-18 10:20',
+          healthStatus: '平稳良好',
+          reporter: '李敏',
+          reportTime: '2026-11-18 10:20'
+        },
+        history: [
+          { time: '2026-11-18 10:20', operator: '李敏', action: '月度入户走访采集', taskName: '民政办 · 独居高龄长者 11 月入户关怀采集', changes: [{ field: '本月健康状况', oldVal: '空', newVal: '平稳良好' }] }
+        ]
+      },
+      {
+        uid: 'UID-CARE-002',
+        ledgerId: 'lg-care',
+        createdBy: '张伟',
+        community: '泰和社区',
+        period: '2026年11月',
+        mergedTasksCount: 1,
+        deleted: false,
+        values: {
+          elderName: '李德福（85岁）',
+          community: '泰和社区',
+          idCard: '371402194108242019',
+          phone: '13953428812',
+          visitDate: '2026-11-17 15:10',
+          healthStatus: '需慢病送药',
+          reporter: '张伟',
+          reportTime: '2026-11-17 15:10'
+        },
+        history: [
+          { time: '2026-11-17 15:10', operator: '张伟', action: '月度入户走访采集', taskName: '民政办 · 独居高龄长者 11 月入户关怀采集', changes: [{ field: '本月健康状况', oldVal: '平稳良好', newVal: '需慢病送药' }] }
+        ]
+      },
+      {
+        uid: 'UID-CARE-003',
+        ledgerId: 'lg-care',
+        createdBy: '王琪',
+        community: '八里庄社区',
+        period: '2026年11月',
+        mergedTasksCount: 1,
+        deleted: false,
+        values: {
+          elderName: '周秀珍（80岁）',
+          community: '八里庄社区',
+          idCard: '371402194611053124',
+          phone: '13553439903',
+          visitDate: '2026-11-19 09:40',
+          healthStatus: '需重点陪护',
+          reporter: '王琪',
+          reportTime: '2026-11-19 09:40'
+        },
+        history: [
+          { time: '2026-11-19 09:40', operator: '王琪', action: '月度入户走访采集', taskName: '民政办 · 独居高龄长者 11 月入户关怀采集', changes: [{ field: '本月健康状况', oldVal: '需慢病送药', newVal: '需重点陪护' }] }
+        ]
       }
     ],
     verifyBatch: {
@@ -1713,9 +2176,141 @@ export function createInitialState() {
             isDeletedList: true
           }
         ]
+      },
+      {
+        id: 'rpt-care',
+        name: '长河街道独居高龄长者月度关怀汇总报表',
+        ledgerId: 'lg-care',
+        startRow: 3,
+        startCol: 1,
+        authorizedGroups: ['街道民政与关怀办', '德馨社区网格填报组'],
+        sheets: [
+          {
+            id: 'sh-c1',
+            name: '独居长者关怀明细表',
+            groups: [
+              { label: '基础建档信息（脱敏）', span: 4 },
+              { label: '民政办月度走访情况', span: 2 }
+            ],
+            fieldKeys: ['elderName', 'community', 'idCard', 'phone', 'visitDate', 'healthStatus']
+          },
+          {
+            id: 'sh-c2',
+            name: '分社区关怀统计汇总表',
+            isSummary: true
+          },
+          {
+            id: 'sh-c3',
+            name: '本月标记清理记录清册',
+            isDeletedList: true
+          }
+        ]
       }
     ]
   }
+
+  // 为尚未有样本记录的社区补充真实九小场所与独居长者台账，确保切换全街道任一社区（18社区全覆盖）均有实数可查可导出
+  ;(function ensureAllCommunitiesDirectRecords() {
+    const weights = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2]
+    const checks = ['1', '0', 'X', '9', '8', '7', '6', '5', '4', '3', '2']
+    const makeId = (body17) => {
+      let s = 0
+      for (let i = 0; i < 17; i++) s += Number(body17[i]) * weights[i]
+      return body17 + checks[s % 11]
+    }
+    const shopSuffixes = ['便民生活超市', '社区生鲜菜站', '大众早点铺', '便民五金建材店', '百货便利店', '放心粮油店', '医药便民店', '家常菜馆', '茶艺商务会客厅']
+    const ownerNames = ['孙志强', '赵红梅', '高建军', '韩桂芳', '郑国栋', '许明华', '曹丽娟', '温文涛', '郭海燕', '宋德明', '冯秀英', '魏晓东', '吕建平', '董志刚']
+    const elderNames = ['刘淑兰（81岁）', '陈德海（84岁）', '杨桂英（79岁）', '孙福贵（86岁）', '赵秀云（80岁）', '高国忠（83岁）', '韩玉珍（82岁）', '郑老伯（85岁）', '许凤英（78岁）', '曹德明（81岁）', '温秀兰（84岁）', '郭振华（80岁）', '宋玉梅（83岁）', '冯长青（82岁）', '魏桂珍（79岁）']
+    const existEntComms = new Set(dataDirect.records.filter((r) => r.ledgerId === 'lg-ent').map((r) => r.community))
+    const existCareComms = new Set(dataDirect.records.filter((r) => r.ledgerId === 'lg-care').map((r) => r.community))
+
+    COMMUNITIES.forEach((c, idx) => {
+      const shortName = c.name.replace('社区', '')
+      const pad2 = String(idx + 1).padStart(2, '0')
+      if (!existEntComms.has(c.name)) {
+        const reqExt = c.isIndustrial ? 12 : (4 + (idx % 4) * 2)
+        const gap = idx % 3 === 0 ? 1 : 0
+        const actExt = reqExt - gap
+        const gasAlarm = idx % 5 === 1 ? '未安装' : (idx % 3 === 2 ? '不涉燃气' : '已加装并通过测试')
+        const foodLic = idx % 4 === 0 ? '' : (idx % 4 === 3 ? '临期需换证' : '有效期内')
+        const shopName = c.isIndustrial
+          ? '金华茶城茗香汇商贸行'
+          : `${shortName}${shopSuffixes[idx % shopSuffixes.length]}`
+        const owner = ownerNames[idx % ownerNames.length]
+        dataDirect.records.push({
+          uid: `UID-ENT-C${pad2}`,
+          ledgerId: 'lg-ent',
+          createdBy: c.lead || '网格专干',
+          community: c.name,
+          period: '2026年11月',
+          mergedTasksCount: foodLic ? 2 : 1,
+          deleted: false,
+          values: {
+            creditCode: `91371400MA3C${pad2}88${String.fromCharCode(65 + (idx % 20))}`,
+            shopName,
+            community: c.name,
+            ownerName: owner,
+            idCard: makeId(`37140219${76 + (idx % 14)}0${1 + (idx % 9)}${10 + (idx % 18)}18${idx % 10}`),
+            phone: `13${5 + (idx % 4)}534${String(12000 + idx * 713).slice(0, 5)}`,
+            requiredExt: reqExt,
+            actualExt: actExt,
+            extGap: gap,
+            gasAlarm,
+            foodLicense: foodLic,
+            healthCerts: foodLic ? 3 + (idx % 5) : '',
+            coldChain: foodLic ? ['进货票据规范'] : [],
+            sitePhoto: '',
+            promiseFile: `${shopName}_安全承诺书.pdf`,
+            cycleDate: '2026-11-18',
+            reporter: c.lead || '网格专干',
+            reportTime: '2026-11-18 15:20'
+          },
+          history: [
+            {
+              time: '2026-11-18 15:20',
+              operator: c.lead || '网格专干',
+              action: foodLic ? '跨科室增量归并' : '首次采集入库',
+              taskName: foodLic ? '市监所 · 沿街商铺食品安全专项补充采集' : '应急办 · 九小场所消防与燃气安全月度排查',
+              changes: [{ field: '消防与食安核查', oldVal: '空', newVal: `灭火器 ${reqExt}/${actExt} · ${gasAlarm}` }]
+            }
+          ]
+        })
+      }
+
+      if (!existCareComms.has(c.name) && !c.isIndustrial) {
+        const elderName = elderNames[idx % elderNames.length]
+        const healthStatus = idx % 4 === 0 ? '需慢病送药' : (idx % 7 === 0 ? '需重点陪护' : '平稳良好')
+        dataDirect.records.push({
+          uid: `UID-CARE-C${pad2}`,
+          ledgerId: 'lg-care',
+          createdBy: c.lead || '社区专干',
+          community: c.name,
+          period: '2026年11月',
+          mergedTasksCount: 1,
+          deleted: false,
+          values: {
+            elderName,
+            community: c.name,
+            idCard: makeId(`371402194${idx % 8}0${1 + (idx % 9)}${11 + (idx % 17)}20${idx % 10}`),
+            phone: `15${0 + (idx % 9)}534${String(23000 + idx * 619).slice(0, 5)}`,
+            visitDate: `2026-11-${String(14 + (idx % 6)).padStart(2, '0')} 10:${String(10 + idx * 2).padStart(2, '0')}`,
+            healthStatus,
+            reporter: c.lead || '社区专干',
+            reportTime: '2026-11-18 10:30'
+          },
+          history: [
+            {
+              time: '2026-11-18 10:30',
+              operator: c.lead || '社区专干',
+              action: '月度入户走访采集',
+              taskName: '民政办 · 独居高龄长者 11 月入户关怀采集',
+              changes: [{ field: '本月健康状况', oldVal: '上期平稳', newVal: healthStatus }]
+            }
+          ]
+        })
+      }
+    })
+  })()
 
   // 数字武装 5 专题差异化数据（支持管理员后台上传与维护）
   const armedForces = {
@@ -1885,13 +2480,13 @@ export function createInitialState() {
     }
   }
 
-  // 警情通报（数据中枢 R18）
+  // 警网联勤与治安防范动态通报（对齐治安防范协管、重点人员协管、矛盾化解）
   const policeAlerts = [
-    { id: 'pa-1', type: '反诈预警', community: '德馨社区', time: '2026-11-19 11:05', summary: '辖区居民接到冒充客服退款电话，社区民警联合网格员 12 分钟上门劝阻成功止损 3.8 万元。', status: '已止损闭环' },
-    { id: 'pa-2', type: '治安联勤', community: '星凯社区', time: '2026-11-18 22:15', summary: '商务广场周边夜间车辆违停堵塞消防通道，警网联动现场疏导清障。', status: '已处置完毕' },
-    { id: 'pa-3', type: '纠纷调处', community: '堤口社区', time: '2026-11-18 16:40', summary: '沿街两家商户因排烟管道安装产生口角，派出所与社区调解员联合促成和解。', status: '已签署协议' },
-    { id: 'pa-4', type: '护学联防', community: '泰和社区', time: '2026-11-18 07:50', summary: '辖区小学早高峰护学岗协同执勤，校园周边交通与治安秩序平稳。', status: '常态值守' },
-    { id: 'pa-5', type: '防火警示', community: '岳庄社区', time: '2026-11-17 15:20', summary: '提醒林缘及农田周边严禁焚烧秸秆枯草，警网巡查车开展语音播报宣传。', status: '持续巡防' }
+    { id: 'pa-1', type: '重点人员预警', community: '德馨社区', time: '2026-11-19 10:08', summary: '网格员走访发现重点协管对象（编号 DX-K07，已脱敏）情绪失衡，社区民警与网格长 18 分钟上门联合疏导稳控。', status: '联动稳控中' },
+    { id: 'pa-2', type: '治安防范协管', community: '堤口社区', time: '2026-11-19 10:15', summary: '网格员巡查城乡结合部出租屋发现疑似无证加工窝点线索，已通过警网绿色通道转交派出所与市场监管核查。', status: '警网核查中' },
+    { id: 'pa-3', type: '反诈法治宣传', community: '德馨社区', time: '2026-11-19 09:30', summary: '辖区居民接到冒充客服退款电话，社区民警联合网格员上门劝阻止损 3.8 万元并同步开展口袋公园反诈宣讲。', status: '已止损闭环' },
+    { id: 'pa-4', type: '矛盾纠纷调处', community: '泰和社区', time: '2026-11-19 09:40', summary: '沿街商铺卸货与居民停车发生争执，社区调解组与网格员就地调解达成错峰时段共识。', status: '就地化解' },
+    { id: 'pa-5', type: '校园周边联防', community: '赵辛社区', time: '2026-11-18 07:50', summary: '早高峰护学岗协同巡查校园周边交通与治安重点区域，秩序平稳无异常。', status: '常态巡防' }
   ]
 
   // 信创安全底座（覆盖 R49-R56）
@@ -1936,6 +2531,11 @@ export function createInitialState() {
     eventRules: defaultRules,
     events: snapEventCoords(seedEvents),
     buildingProfiles,
+    buildingOverrides: {},
+    keyVehicles: [
+      { id: 'kv-1', plate: '鲁N·85A21', vehicleType: '危化品/燃气配送车', community: '德馨社区', location: '康博大道东侧沿街商铺区', status: '在管盯防', note: '每日早间配送液化气瓶，已核验资质与防撞护栏', updatedAt: '2026-11-19 08:30', reporter: '李敏' },
+      { id: 'kv-2', plate: '鲁N·62D09', vehicleType: '冷链/大型货运车', community: '八里庄社区', location: '八里庄农贸市场北门装卸区', status: '在管盯防', note: '早市冷链卸货车辆，提醒错峰停放勿占消防通道', updatedAt: '2026-11-18 07:45', reporter: '王琪' }
+    ],
     patrolRecords,
     dataDirect,
     armedForces,
@@ -1960,14 +2560,14 @@ export const CANONICAL_KEY_BUILDINGS = [
 
 function buildInitialSafetyWatchPlaces() {
   return [
-    { id: 'wp-1', name: '八里庄农贸市场商户区', community: '八里庄社区', category: '商贸农贸', risk: '待整改', detail: '早市冷链车占压消防通道与私拉接线板整改复查中', inspector: '王琪' },
-    { id: 'wp-2', name: '堤口东路沿街餐饮带', community: '堤口社区', category: '九小燃气', risk: '待整改', detail: '老味面馆等 3 户后厨燃气软管与报警器加装复核', inspector: '张强' },
-    { id: 'wp-3', name: '岳庄东侧防护林防火带', community: '岳庄社区', category: '秋冬防火', risk: '待整改', detail: '林缘枯枝杂草清运与野外禁火巡防盯守', inspector: '赵磊' },
-    { id: 'wp-4', name: '赵辛社区老旧小区飞线片区', community: '赵辛社区', category: '消防充电', risk: '待整改', detail: '集中充电桩增配与高空飞线清理整治', inspector: '高翔' },
-    { id: 'wp-5', name: '鑫源国际写字楼群', community: '畅和产业社区', category: '高层楼宇', risk: '排查达标', detail: '11 栋写字楼消防疏散通道与燃气安全全部闭环销号', inspector: '宋敏' },
-    { id: 'wp-6', name: '金辰云河赋高层住宅区', community: '德馨社区', category: '消防通道', risk: '待整改', detail: '3 号楼 2 单元连廊堆物隐患已立案派单处置中', inspector: '李敏' },
-    { id: 'wp-7', name: '星凯国际广场地下车库与商超', community: '星凯社区', category: '重点商超', risk: '排查达标', detail: '消防水压与充电棚电路季度联检 100% 达标', inspector: '刘洋' },
-    { id: 'wp-8', name: '簸箕刘在建工地周边', community: '簸箕刘社区', category: '施工安全', risk: '待整改', detail: '围挡加固与临时用电箱防雨罩复查中', inspector: '刘强' }
+    { id: 'wp-1', name: '金辰云河赋高层住宅消防连廊', community: '德馨社区', category: '消防安全', hazardType: '消防安全隐患', risk: '待整改', detail: '3 号楼 2 单元连廊堆物及电动车飞线充电已派单整改中', inspector: '李敏' },
+    { id: 'wp-2', name: '八里庄农贸市场北门及商户区', community: '八里庄社区', category: '消防安全', hazardType: '消防安全隐患', risk: '待整改', detail: '冷链车占压消防通道与商户私拉电线整改复查中', inspector: '王琪' },
+    { id: 'wp-3', name: '天衢东路农贸市场北口人行道', community: '八里庄社区', category: '交通安全', hazardType: '交通安全隐患', risk: '待整改', detail: '减速带破损翘起、警示灯故障影响行人及非机动车通行', inspector: '陈晓' },
+    { id: 'wp-4', name: '堤口东路沿街餐饮与九小商铺带', community: '堤口社区', category: '市场安全', hazardType: '市场安全隐患', risk: '待整改', detail: '沿街餐饮后厨食品索证、油烟与燃气软管联合复核中', inspector: '张强' },
+    { id: 'wp-5', name: '赵辛社区东侧老旧院落围墙与护栏', community: '赵辛社区', category: '人身安全', hazardType: '人身安全隐患', risk: '待整改', detail: '老旧院墙纵向裂缝及防护围栏松动，已设警戒带待城建加固', inspector: '高翔' },
+    { id: 'wp-6', name: '星凯国际广场西侧非机动车道与车库', community: '星凯社区', category: '交通安全', hazardType: '交通安全隐患', risk: '排查达标', detail: '井盖松动已抢修加固，交通标线与地下车库通道达标', inspector: '刘洋' },
+    { id: 'wp-7', name: '畅和产业社区金华茶城食品商贸区', community: '畅和产业社区', category: '市场安全', hazardType: '市场安全隐患', risk: '排查达标', detail: '食药经营证照、防假冒伪劣及消防器材季度联检全部达标', inspector: '宋敏' },
+    { id: 'wp-8', name: '郭家庵社区老旧小区外立面与围栏点', community: '郭家庵社区', category: '人身安全', hazardType: '人身安全隐患', risk: '排查达标', detail: '墙体剥落隐患已完成排险修缮并复核销号', inspector: '郭亮' }
   ]
 }
 
@@ -2030,6 +2630,12 @@ function syncCanonicalMetrics(state) {
     Object.values(state.buildingProfiles.residential.rooms).forEach((rm) => {
       if (rm?.idCard) rm.idCard = fixIdCardChecksum(rm.idCard)
     })
+  }
+  if (!state.buildingOverrides || typeof state.buildingOverrides !== 'object') {
+    state.buildingOverrides = {}
+  }
+  if (!Array.isArray(state.keyVehicles)) {
+    state.keyVehicles = []
   }
   if (!Array.isArray(state.safetyWatchPlaces) || !state.safetyWatchPlaces.length) {
     state.safetyWatchPlaces = buildInitialSafetyWatchPlaces()
@@ -2415,48 +3021,48 @@ export function recalculateLedgerRecord(ledger, values) {
 const HOTLINE_DEMO_TEMPLATES = [
   {
     title: '【12345热线】绿城百合花园东门消防通道违停阻塞急救通道',
-    category: '安全生产',
-    subType: '高层楼道消防通道占用',
+    category: '公共安全隐患排查',
+    subType: '消防安全隐患',
     community: '绿城社区',
     grid: '第一网格',
     address: '绿城社区 · 百合花园东门消防应急通道口',
     description: '市民致电 12345 反映早晚高峰社会车辆频繁停放于消防通道黄色网格线内，影响应急车辆进出，请 24 小时内联合整治并反馈现场照片。'
   },
   {
-    title: '【12345热线】星凯国际广场南侧夜间施工照明强光扰民',
-    category: '矛盾纠纷',
-    subType: '邻里噪声与公共空间争议',
+    title: '【12345热线】星凯国际广场南侧夜间施工噪声引发邻里纠纷',
+    category: '矛盾纠纷排查化解',
+    subType: '婚姻家庭与邻里关系纠纷',
     community: '星凯社区',
     grid: '第一网格',
     address: '星凯社区 · 星凯国际广场南侧临街围挡',
-    description: '市民反映夜间 22:00 后临街铺面外立面改造仍有探照灯直射居民楼且伴有电钻声，需 24 小时内现场劝停并答复诉求人。'
+    description: '市民反映夜间 22:00 后临街铺面外立面改造仍有探照灯直射居民楼且伴有电钻声，需 24 小时内现场调解劝停并答复诉求人。'
   },
   {
-    title: '【12345热线】畅和产业社区东汇大厦 B 座客梯频繁急停报修',
-    category: '物业服务',
-    subType: '小区电梯停运/路灯照明故障',
-    community: '畅和产业社区',
-    grid: '商务楼宇一网格',
-    address: '畅和产业社区 · 东汇大厦 B 座电梯厅',
-    description: '楼宇企业员工通过 12345 反映 B 座 2 号客梯运行晃动并出现 1 次平层故障，要求 24 小时内联合市场监管与物业维保核查消除隐患。'
-  },
-  {
-    title: '【12345热线】泰和·名仕馨港西侧雨水井盖松动异响',
-    category: '生态环保',
-    subType: '河湖漂浮物与易涝口淤堵',
+    title: '【12345热线】泰和·名仕馨港西侧非机动车道井盖下沉交通安全隐患',
+    category: '公共安全隐患排查',
+    subType: '交通安全隐患',
     community: '泰和社区',
     grid: '第二网格',
     address: '泰和社区 · 泰和·名仕馨港西门非机动车道',
-    description: '市民反映车行经井盖发出刺耳异响且边缘下沉约 3 厘米，存在夜间骑行安全隐患，限定 24 小时内加固修复并拍照回传。'
+    description: '市民反映车行经井盖发出刺耳异响且边缘下沉约 3 厘米，存在夜间骑行摔伤交通安全隐患，限定 24 小时内加固修复并拍照回传。'
   },
   {
-    title: '【12345热线】德馨社区沿街小吃店燃气钢瓶存放不规范',
-    category: '安全生产',
-    subType: '九小场所燃气与消防隐患',
+    title: '【12345热线】德馨社区沿街小吃店食品卫生及燃气钢瓶存放不规范',
+    category: '公共安全隐患排查',
+    subType: '市场安全隐患',
     community: '德馨社区',
     grid: '第一网格',
     address: '德馨社区 · 康博大道东侧沿街商铺 22 号',
-    description: '12345 市民热线交办：居民举报沿街快餐店在室外走廊存放备用液化气瓶且未设防撞护栏，需 24 小时内现场整改销号。'
+    description: '12345 市民热线交办：居民举报沿街快餐店操作间卫生差且走廊存放备用液化气瓶，需 24 小时内联动市场监管与应急办整改销号。'
+  },
+  {
+    title: '【12345热线】畅和产业社区东汇大厦周边老旧围栏破损人身安全隐患',
+    category: '公共安全隐患排查',
+    subType: '人身安全隐患',
+    community: '畅和产业社区',
+    grid: '商务楼宇一网格',
+    address: '畅和产业社区 · 东汇大厦北侧人行通道围栏',
+    description: '园区员工通过 12345 反映通道外侧铁艺围栏立柱锈蚀倾斜、边缘锋利，存在划伤行人风险，要求 24 小时内排险修复。'
   }
 ]
 
@@ -2496,7 +3102,7 @@ export function simulate12345Intake(preferCommunity = '') {
     lng: +(commObj.center[1] + (Math.random() - 0.5) * 0.0022).toFixed(5),
     reporter: '12345热线平台',
     owner: '待分派',
-    stage: '待派单',
+    stage: '待受理',
     source: '12345热线',
     hotlineNo,
     handleMode: '上报协调',

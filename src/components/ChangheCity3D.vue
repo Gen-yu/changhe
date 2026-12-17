@@ -2293,7 +2293,7 @@ function rebuildDynamicEvents() {
     const ev = props.singleEvent
     const [ex, ez] = latLngToWorldXZ(ev.lat, ev.lng)
     const isDone = ev.stage === '已办结'
-    const isUrgent = ev.stage === '待受理' || ev.stage === '待补充'
+    const isUrgent = ev.stage === '待受理' || ev.returned
     const colHex = isDone ? 0x10b981 : isUrgent ? 0xef4444 : 0xf59e0b
 
     const beamH = 26
@@ -2527,7 +2527,7 @@ function rebuildDynamicEvents() {
 
   openEvents.forEach((ev, idx) => {
     const [ex, ez] = latLngToWorldXZ(ev.lat, ev.lng)
-    const isUrgent = ev.stage === '待受理' || ev.stage === '待补充'
+    const isUrgent = ev.stage === '待受理' || ev.returned
     const isSelectedEv = props.selectedEventId && props.selectedEventId === ev.id
     const colHex = isUrgent ? 0xdc2626 : 0xd97706
     const glowHex = isUrgent ? 0xffb3a8 : 0xffe4a0
@@ -3295,7 +3295,7 @@ function updateProjectedLabels() {
       const [ex, ez] = latLngToWorldXZ(ev.lat, ev.lng)
       const pr = projectXZ(ex, 32, ez, w, h)
       const isDone = ev.stage === '已办结'
-      const isUrgent = ev.stage === '待受理' || ev.stage === '待补充'
+      const isUrgent = ev.stage === '待受理' || ev.returned
       projectedSingleLabel.value = {
         x: Math.round(pr.x),
         y: Math.round(pr.y),

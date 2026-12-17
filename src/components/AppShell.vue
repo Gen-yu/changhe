@@ -54,7 +54,7 @@ const SEPARATE_DOMAIN_GROUPS = [
     items: [
       { path: '/portal', label: '综合门户' },
       { path: '/think-tank', label: '数据智库', moduleIdx: 0 },
-      { path: '/data-hub', label: '运行监测', moduleIdx: 0 }
+      { path: '/data-hub', label: '数据中枢', moduleIdx: 0 }
     ]
   },
   {
@@ -104,7 +104,7 @@ const COMPACT_DOMAIN_GROUP = {
   items: [
     { path: '/portal', label: '综合门户', moduleIdx: 0 },
     { path: '/think-tank', label: '数据智库', moduleIdx: 0 },
-    { path: '/data-hub', label: '运行监测', moduleIdx: 0 },
+    { path: '/data-hub', label: '数据中枢', moduleIdx: 0 },
     { path: '/party', label: '党的建设', moduleIdx: 1 },
     { path: '/armed-forces', label: '数字武装', moduleIdx: 1 },
     { path: '/economy', label: '经济发展', moduleIdx: 2 },
@@ -122,11 +122,9 @@ const BASE_PLATFORM_GROUPS = [
     icon: Grid,
     items: [
       { path: '/grid', label: '事件办理', badge: 'events', query: { tab: 'triage' } },
-      { path: '/grid', label: '治理一图', query: { tab: 'onemap' } },
-      { path: '/grid', label: '立体房态', query: { tab: 'building' } },
-      { path: '/grid', label: '权责规则', query: { tab: 'rules' } },
+      { path: '/grid', label: '权责清单', query: { tab: 'rules' } },
       { path: '/grid', label: '轨迹督办', query: { tab: 'patrol' } },
-      { path: '/grid', label: '绩效打印', query: { tab: 'analysis' } },
+      { path: '/grid', label: '工作统计', query: { tab: 'analysis' } },
       { path: '/mobile', label: '掌上网格' }
     ]
   },
@@ -136,12 +134,10 @@ const BASE_PLATFORM_GROUPS = [
     isBase: true,
     icon: Table2,
     items: [
-      { path: '/data-direct', label: '分色宽表', query: { tab: 'overview' } },
-      { path: '/data-direct', label: '字段规则', query: { tab: 'model' } },
-      { path: '/data-direct', label: '三态填报', query: { tab: 'fill' } },
-      { path: '/data-direct', label: '红绿核查', badge: 'verify', query: { tab: 'verify' } },
-      { path: '/data-direct', label: '隔离履历', query: { tab: 'query' } },
-      { path: '/data-direct', label: '合并报表', query: { tab: 'report' } }
+      { path: '/data-direct', label: '任务填报', query: { tab: 'tasks' } },
+      { path: '/data-direct', label: '台账核查', badge: 'verify', query: { tab: 'ledger' } },
+      { path: '/data-direct', label: '汇总报表', query: { tab: 'report' } },
+      { path: '/data-direct', label: '台账配置', query: { tab: 'config' } }
     ]
   },
   {
@@ -191,7 +187,7 @@ const pendingEvents = computed(() =>
 const pendingVerify = computed(() => {
   if (store.dataDirect.verifyBatch.committed) return 0
   return store.dataDirect.verifyBatch.items.filter(
-    (it) => effectiveScope.value === '全街道' || it.community === effectiveScope.value
+    (it) => !it.returned && (effectiveScope.value === '全街道' || it.community === effectiveScope.value)
   ).length
 })
 
@@ -695,5 +691,18 @@ onBeforeUnmount(() => {
   flex: 1;
   height: 1px;
   background: var(--line);
+}
+
+.pg-nav-scroll,
+.pg-rail-nav {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.pg-nav-scroll::-webkit-scrollbar,
+.pg-rail-nav::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 </style>

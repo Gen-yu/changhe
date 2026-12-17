@@ -2,9 +2,9 @@
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  Inbox, Map, Building, GitBranch, Navigation, BarChart3, Play, Pause,
+  Inbox, Map, GitBranch, Navigation, BarChart3, Play, Pause,
   Square, RotateCcw, CheckCircle2, AlertTriangle, Download, Plus, Bell,
-  Search, ShieldAlert, HeartHandshake, Store, Car, Layers, PhoneCall, Users, Clock, Edit3, Save, Trash2, X, Printer, MapPin
+  ShieldAlert, PhoneCall, Users, Clock, Edit3, Save, Trash2, X, Printer, MapPin, List
 } from 'lucide-vue-next'
 import AppShell from '../components/AppShell.vue'
 import AppSelect from '../components/AppSelect.vue'
@@ -13,11 +13,11 @@ import ChangheCity3D from '../components/ChangheCity3D.vue'
 import EvidencePhoto from '../components/EvidencePhoto.vue'
 import CcLeaderPicker from '../components/CcLeaderPicker.vue'
 import {
-  store, COMMUNITIES, EVENT_CATEGORIES, FALLBACK_SUBTYPE_LABEL, getCurrentRole, getEffectiveCommunity,
+  store, COMMUNITIES, GRID_DUTIES, EVENT_CATEGORIES, EVENT_STAGES, FALLBACK_SUBTYPE_LABEL,
+  getDutyMeta, resolveEventRecordType, getCurrentRole, getEffectiveCommunity,
   findPersonnelByCcLabel, resolveRuleCcLabels, simulate12345Intake, matchEventRule, formatStayDuration,
   addAuditLog, showToast, nowStr
 } from '../store/appStore'
-import { maskValue } from '../utils/validators'
 import { exportRealCsv } from '../utils/exportFile'
 import { buildScenePhoto } from '../utils/sampleImages'
 
@@ -26,19 +26,21 @@ const router = useRouter()
 const role = computed(() => getCurrentRole())
 const scope = computed(() => getEffectiveCommunity())
 
-const GRID_TABS = new Set(['triage', 'onemap', 'building', 'rules', 'patrol', 'analysis'])
+const GRID_TABS = new Set(['triage', 'rules', 'patrol', 'analysis'])
 function resolveGridTab(t) {
   const val = String(t || 'triage')
+  if (val === 'onemap' || val === 'building') return 'triage'
   return GRID_TABS.has(val) ? val : 'triage'
 }
 
-const activeTab = ref(resolveGridTab(route.query.tab)) // triage | onemap | building | rules | patrol | analysis
+const activeTab = ref(resolveGridTab(route.query.tab)) // triage | rules | patrol | analysis
+const triageDisplayMode = ref(route.query.tab === 'onemap' ? 'map' : 'list') // list | map
 const evViewFilter = ref(String(route.query.view || '全部')) // 全部 | 12345热线 | 自办闭环 | 抄送知晓
 const evCatFilter = ref(String(route.query.cat || ''))
 const evStatusFilter = ref('全部')
 const evKeyword = ref('')
 const selectedEvId = ref(String(route.query.eventId || store.events[0]?.id || ''))
-const oneMapView = ref('city3d') // city3d | flat
+const oneMapView = ref('flat') // flat | city3d
 const singleMapView = ref('city3d') // city3d | flat
 const patrolMapView = ref('city3d') // city3d | flat
 
@@ -52,6 +54,7 @@ function toggleBoxSelect() {
 }
 
 watch(() => route.query.tab, (t) => {
+  if (t === 'onemap') triageDisplayMode.value = 'map'
   const next = resolveGridTab(t)
   if (activeTab.value !== next) activeTab.value = next
 })
@@ -65,23 +68,17 @@ watch(activeTab, (tab) => {
       delete nextQuery.cat
       delete nextQuery.view
     }
-    if (next !== 'building') {
-      delete nextQuery.btype
-    }
+    delete nextQuery.btype
     router.replace({ path: '/grid', query: nextQuery })
   }
 })
 watch(() => route.query.cat, (c) => {
   evCatFilter.value = c ? String(c) : ''
 })
-watch(() => route.query.btype, (bt) => {
-  if (bt === 'residential' || bt === 'commercial' || bt === 'district') {
-    gridTypeTab.value = bt
-  }
-})
 watch(() => route.query.eventId, (id) => {
   if (id) {
     activeTab.value = 'triage'
+    triageDisplayMode.value = 'list'
     evViewFilter.value = '全部'
     evCatFilter.value = ''
     evStatusFilter.value = '全部'
@@ -122,7 +119,11 @@ const visibleEvents = computed(() =>
     if (evViewFilter.value === '12345热线' && e.source !== '12345热线') return false
     if (evViewFilter.value === '自办闭环' && e.handleMode !== '自办闭环') return false
     if (evViewFilter.value === '抄送知晓' && !(Array.isArray(e.ccLeaders) && e.ccLeaders.length > 0)) return false
-    if (evStatusFilter.value !== '全部' && e.stage !== evStatusFilter.value) return false
+    if (evStatusFilter.value === '在办') {
+      if (e.stage !== '处置中' && e.stage !== '待复核') return false
+    } else if (evStatusFilter.value !== '全部' && e.stage !== evStatusFilter.value) {
+      return false
+    }
     const kw = evKeyword.value.trim()
     if (kw && !`${e.title}${e.community}${e.address}${e.owner}${e.hotlineNo || ''}${(e.ccLeaders || []).join('')}`.includes(kw)) return false
     return true
@@ -240,24 +241,19 @@ const matchedRuleResult = computed(() => {
 
 const matchedRule = computed(() => matchedRuleResult.value.rule)
 
-function doAcceptEvent(ev) {
-  if (!role.value.canReturnEvent) {
-    showToast('当前网格员岗位无受理审核权限')
-    return
-  }
-  ev.stage = '待派单'
-  ev.history.push({ node: '审核受理通过', operator: `${role.value.userName}（${role.value.name}）`, detail: '核验现场照片清晰、坐标准确，转入权责派单', time: nowStr() })
-  addAuditLog(`受理审核事件「${ev.title}」`, '流转至待派单')
-  showToast('已受理审核，系统已自动匹配权责处置单位')
-}
-
 function doReturnSupplement(ev) {
   if (!returnReasonInput.value.trim()) {
     showToast('请填写退回补充或退回重办原因')
     return
   }
   const isReviewReturn = ev.stage === '待复核'
-  ev.stage = isReviewReturn ? '处置中' : '待补充'
+  if (isReviewReturn) {
+    ev.stage = '处置中'
+    ev.returned = false
+  } else {
+    ev.stage = '待受理'
+    ev.returned = true
+  }
   ev.returnReason = returnReasonInput.value.trim()
   ev.history.push({
     node: isReviewReturn ? '复核退回重办' : '受理退回补充',
@@ -266,32 +262,42 @@ function doReturnSupplement(ev) {
     time: nowStr()
   })
   addAuditLog(`退回事件「${ev.title}」：${ev.returnReason}`, isReviewReturn ? '退回重办' : '退回补充')
-  showToast(isReviewReturn ? '已退回原处置单位重新整改' : '已退回补充，网格员掌上端顶部红条已即时同步')
+  showToast(isReviewReturn ? '已退回处置单位重新整改' : '已标记待补材料，网格员掌上端已即时收到提醒')
   returnReasonInput.value = ''
   showReturnBox.value = false
 }
 
-function doAutoDispatch(ev) {
-  if (!role.value.canDispatch) {
-    showToast('当前岗位无派单权限')
+function doAcceptAndDispatch(ev) {
+  if (!role.value.canDispatch && !role.value.canReturnEvent) {
+    showToast('当前岗位无受理派单权限')
     return
   }
-  const targetOwner = matchedRule.value?.dispatchOwner || '街道应急管理办'
+  const targetOwner = matchedRule.value?.dispatchOwner || '街道综治中心'
   ev.owner = targetOwner
   ev.deadlineHours = Number(matchedRule.value?.deadlineHours) || (ev.source === '12345热线' ? 24 : 24)
   ev.stage = '处置中'
+  ev.returned = false
+  ev.returnReason = ''
   const ruleCcs = resolveRuleCcLabels(matchedRule.value?.defaultCc || [], ev.community)
   if (!Array.isArray(ev.ccLeaders)) ev.ccLeaders = []
   const newlyAdded = ruleCcs.filter((c) => !ev.ccLeaders.includes(c))
   if (newlyAdded.length) ev.ccLeaders.push(...newlyAdded)
   ev.history.push({
-    node: '按权责清单自动派单',
+    node: '受理并按责派单',
     operator: `${role.value.userName}（${role.value.name}）`,
     detail: `【${matchedRuleResult.value.matchLabel}：${matchedRule.value?.subType || '通用'}】自动分拨至「${targetOwner}」，办结时限 ${ev.deadlineHours} 小时${newlyAdded.length ? `，自动抄送：${newlyAdded.join('、')}` : ''} · ${actionNote.value}`,
     time: nowStr()
   })
-  addAuditLog(`按权责清单派单「${ev.title}」至 ${targetOwner}（时限 ${ev.deadlineHours}h）`, '已派单')
-  showToast(`已一键派发至「${targetOwner}」${newlyAdded.length ? `并自动抄送 ${newlyAdded.length} 位领导` : ''}`)
+  addAuditLog(`受理并按责派单「${ev.title}」至 ${targetOwner}（时限 ${ev.deadlineHours}h）`, '已派单')
+  showToast(`已一键受理并派发至「${targetOwner}」${newlyAdded.length ? `，抄送 ${newlyAdded.length} 位领导` : ''}`)
+}
+
+function getStageStepIndex(ev) {
+  if (!ev) return 0
+  if (ev.stage === '已办结') return 3
+  if (ev.stage === '待复核') return 2
+  if (ev.stage === '处置中') return 1
+  return 0
 }
 
 function doUploadRectifyPhoto(ev) {
@@ -333,218 +339,92 @@ function doCloseEvent(ev) {
   showToast('复核通过并归档办结')
 }
 
-// ==================== 2. 治理一张图框选即统计（R36） ====================
+// ==================== 2. 地图落点与框选联动（面向事件办理与双向悬停定位） ====================
 const boxActive = ref(false)
 const boxedComms = ref([])
-const mapCatFilter = ref('全部类别')
+const hoveredMapEvId = ref('')
+const hoveredMapComm = ref('')
+const mapFocusCoord = ref(null)
 
-const mapFilteredEvents = computed(() =>
-  store.events.filter((e) => {
-    if (boxedComms.value.length && !boxedComms.value.includes(e.community)) return false
-    if (!boxedComms.value.length && scope.value !== '全街道' && e.community !== scope.value) return false
-    if (mapCatFilter.value !== '全部类别' && e.category !== mapCatFilter.value) return false
-    return true
-  })
+const catFilterSelectOptions = computed(() => [
+  { value: '', label: `全部六类 (${scopedAllEvents.value.length})` },
+  ...GRID_DUTIES.map((d) => ({
+    value: d.name,
+    label: `${d.short} (${scopedAllEvents.value.filter((e) => e.category === d.name).length})`
+  }))
+])
+
+const mapAreaBaseEvents = computed(() =>
+  scopedAllEvents.value.filter((e) => !boxedComms.value.length || boxedComms.value.includes(e.community))
 )
 
-const boxStats = computed(() => {
-  const names = boxedComms.value.length ? boxedComms.value : (scope.value === '全街道' ? COMMUNITIES.map((c) => c.name) : [scope.value])
-  const list = COMMUNITIES.filter((c) => names.includes(c.name))
+const mapVisibleEvents = computed(() =>
+  visibleEvents.value.filter((e) => !boxedComms.value.length || boxedComms.value.includes(e.community))
+)
+
+const mapAreaStats = computed(() => {
+  const base = mapAreaBaseEvents.value
+  const pending = base.filter((e) => e.stage === '待受理').length
+  const processing = base.filter((e) => e.stage === '处置中' || e.stage === '待复核').length
+  const hotline = base.filter((e) => e.source === '12345热线').length
+  const done = base.filter((e) => e.stage === '已办结').length
+  const closeRate = base.length ? Math.round((done / base.length) * 100) : 100
+  const names = boxedComms.value.length
+    ? boxedComms.value
+    : (scope.value === '全街道' ? COMMUNITIES.map((c) => c.name) : [scope.value])
+  const dutyBreakdown = GRID_DUTIES.map((d) => {
+    const matched = base.filter((e) => e.category === d.name)
+    return {
+      ...d,
+      count: matched.length,
+      open: matched.filter((e) => e.stage !== '已办结').length
+    }
+  })
   return {
-    count: list.length,
+    commCount: names.length,
     names,
-    pop: list.reduce((a, c) => a + c.pop, 0),
-    homes: list.reduce((a, c) => a + c.housing.homes, 0),
-    ent: list.reduce((a, c) => a + c.biz.large + c.biz.small + c.biz.self, 0),
-    grids: list.reduce((a, c) => a + c.grids, 0)
+    total: base.length,
+    pending,
+    processing,
+    hotline,
+    done,
+    closeRate,
+    dutyBreakdown
   }
 })
 
-// ==================== 3. 立体楼栋房态剖面图（R38 + R37） ====================
-const gridTypeTab = ref(
-  route.query.btype === 'commercial' || route.query.btype === 'district' ? String(route.query.btype) : 'residential'
-) // residential | commercial | district
-const selectedRoomKey = ref('一单元-301')
-const selectedTargetType = ref('room') // room | shop | basement
-const selectedShopId = ref('shop-1')
-const roomFilter = ref('全部') // 全部 | 自住 | 出租 | 空置 | 重点关怀 | 消防隐患
-const zoneFilter = ref('全部') // 全部 | 高区 | 中区 | 低区
-const roomKeyword = ref('')
-const highlightedFloor = ref(null)
-const bldgScrollRef = ref(null)
-const newCareTag = ref('独居高龄')
-const newCareReason = ref('')
+function handleMapSelectCommunity(name) {
+  if (role.value.scope !== '全街道' && name !== role.value.scope) return
+  boxedComms.value = []
+  boxActive.value = false
+  store.selectedCommunity = store.selectedCommunity === name ? '全街道' : name
+}
 
-const resProfile = computed(() => store.buildingProfiles.residential)
-const activeRoom = computed(() => resProfile.value.rooms[selectedRoomKey.value])
-const activeShop = computed(() => resProfile.value.shops.find((s) => s.id === selectedShopId.value) || resProfile.value.shops[0])
-
-const resStats = computed(() => {
-  const list = Object.values(resProfile.value.rooms || {})
-  return {
-    totalRooms: list.length,
-    totalPeople: list.reduce((acc, r) => acc + (r.peopleCount || 0), 0),
-    selfCount: list.filter((r) => r.status === '自住').length,
-    rentCount: list.filter((r) => r.status === '出租').length,
-    vacCount: list.filter((r) => r.status === '空置').length,
-    careCount: list.filter((r) => r.careTags && r.careTags.length > 0).length,
-    hazardCount: list.filter((r) => Boolean(r.hazard)).length
+function focusMapEvent(ev) {
+  if (!ev) return
+  hoveredMapEvId.value = ev.id
+  if (Number.isFinite(Number(ev.lat)) && Number.isFinite(Number(ev.lng))) {
+    mapFocusCoord.value = [Number(ev.lat), Number(ev.lng)]
   }
-})
-
-function getFloorZone(fl) {
-  if (fl >= 13) return '高区'
-  if (fl >= 7) return '中区'
-  return '低区'
 }
 
-function getFloorSummary(fl) {
-  let hasHazard = false
-  let hasCare = false
-  for (const u of resProfile.value.units) {
-    for (const rm of ['01', '02']) {
-      const r = resProfile.value.rooms[`${u}-${fl}${rm}`]
-      if (!r) continue
-      if (r.hazard) hasHazard = true
-      if (r.careTags && r.careTags.length) hasCare = true
-    }
-  }
-  return { hasHazard, hasCare }
+function toggleMapStatusFilter(stage) {
+  evViewFilter.value = '全部'
+  evStatusFilter.value = evStatusFilter.value === stage ? '全部' : stage
 }
 
-function isRoomMatched(room) {
-  if (!room) return false
-  if (roomFilter.value === '自住' && room.status !== '自住') return false
-  if (roomFilter.value === '出租' && room.status !== '出租') return false
-  if (roomFilter.value === '空置' && room.status !== '空置') return false
-  if (roomFilter.value === '重点关怀' && !(room.careTags && room.careTags.length)) return false
-  if (roomFilter.value === '消防隐患' && !room.hazard) return false
-  const kw = roomKeyword.value.trim()
-  if (kw && !`${room.room}${room.owner}${room.tenant || ''}${(room.careTags || []).join('')}${room.hazard || ''}`.includes(kw)) {
-    return false
-  }
-  return true
+function resetMapSelection() {
+  boxedComms.value = []
+  boxActive.value = false
+  evCatFilter.value = ''
+  evStatusFilter.value = '全部'
+  evViewFilter.value = '全部'
+  if (role.value.scope === '全街道') store.selectedCommunity = '全街道'
 }
 
-const visibleResFloors = computed(() => {
-  return resProfile.value.floors.filter((fl) => {
-    if (zoneFilter.value === '高区' && fl < 13) return false
-    if (zoneFilter.value === '中区' && (fl < 7 || fl > 12)) return false
-    if (zoneFilter.value === '低区' && fl > 6) return false
-    if (roomFilter.value !== '全部' || roomKeyword.value.trim()) {
-      for (const u of resProfile.value.units) {
-        for (const rm of ['01', '02']) {
-          if (isRoomMatched(resProfile.value.rooms[`${u}-${fl}${rm}`])) return true
-        }
-      }
-      return false
-    }
-    return true
-  })
-})
-
-function selectRoom(key) {
-  selectedRoomKey.value = key
-  selectedTargetType.value = 'room'
-}
-
-function selectShop(shopId) {
-  selectedShopId.value = shopId
-  selectedTargetType.value = 'shop'
-}
-
-function selectBasement() {
-  selectedTargetType.value = 'basement'
-}
-
-function scrollToFloor(fl) {
-  if (zoneFilter.value !== '全部' && getFloorZone(fl) !== zoneFilter.value) {
-    zoneFilter.value = '全部'
-  }
-  if (roomFilter.value !== '全部') {
-    roomFilter.value = '全部'
-  }
-  highlightedFloor.value = fl
-  requestAnimationFrame(() => {
-    const container = bldgScrollRef.value
-    if (!container) return
-    const el = container.querySelector(`[data-floor="${fl}"]`)
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    }
-  })
-  setTimeout(() => {
-    if (highlightedFloor.value === fl) highlightedFloor.value = null
-  }, 1500)
-}
-
-function updateRoomStatus(nextStatus) {
-  if (!activeRoom.value || activeRoom.value.status === nextStatus) return
-  const prev = activeRoom.value.status
-  activeRoom.value.status = nextStatus
-  if (nextStatus === '空置') {
-    activeRoom.value.peopleCount = 0
-    activeRoom.value.tenant = ''
-  } else if (activeRoom.value.peopleCount === 0) {
-    activeRoom.value.peopleCount = 2
-  }
-  activeRoom.value.lastVerify = nowStr().slice(0, 10)
-  activeRoom.value.careLogs.unshift({
-    time: nowStr(),
-    operator: `${role.value.userName}（${role.value.name}）`,
-    action: `房态变更：${prev} → ${nextStatus}`,
-    reason: '网格员入户动态核验同步更新'
-  })
-  addAuditLog(`更新 ${resProfile.value.buildingName} ${selectedRoomKey.value} 房态为「${nextStatus}」`, '房态变更')
-  showToast(`已将 ${selectedRoomKey.value} 房态更新为「${nextStatus}」`)
-}
-
-function dispatchShopRecheck(shop) {
-  addAuditLog(`对 ${resProfile.value.buildingName} ${shop.door}（${shop.name}）下发九小场所复检任务`, '专项复检')
-  showToast(`已向网格员 ${resProfile.value.gridStaff} 派发「${shop.name}」安全复检工单`)
-}
-
-// 商业楼宇选中态与筛选
-const bizZoneFilter = ref('全部')
-const selectedBizFloorNo = ref(store.buildingProfiles.commercial.floors[0]?.floor || '18层')
-const visibleBizFloors = computed(() =>
-  store.buildingProfiles.commercial.floors.filter((f) => bizZoneFilter.value === '全部' || f.zone.includes(bizZoneFilter.value))
-)
-const activeBizFloor = computed(
-  () => store.buildingProfiles.commercial.floors.find((f) => f.floor === selectedBizFloorNo.value) || store.buildingProfiles.commercial.floors[0]
-)
-
-function dispatchBizNotice(fl) {
-  addAuditLog(`向 ${store.buildingProfiles.commercial.buildingName} ${fl.floor} ${fl.company} 发送楼宇安全整改提示`, '楼宇督办')
-  showToast(`已向「${fl.company}」发送安全复查通知`)
-}
-
-// 沿街商圈选中态
-const selectedDistrictShop = ref(store.buildingProfiles.district.northShops[0])
-
-function addCareTagToRoom() {
-  if (!activeRoom.value) return
-  if (!newCareReason.value.trim()) {
-    showToast('维护关怀对象标签必须填写核实依据')
-    return
-  }
-  if (!activeRoom.value.careTags.includes(newCareTag.value)) {
-    activeRoom.value.careTags.push(newCareTag.value)
-  }
-  activeRoom.value.careLogs.unshift({
-    time: nowStr(),
-    operator: `${role.value.userName}（${role.value.name}）`,
-    action: `新增「${newCareTag.value}」关怀标签`,
-    reason: newCareReason.value.trim()
-  })
-  addAuditLog(`为 ${resProfile.value.buildingName} ${selectedRoomKey.value} 新增「${newCareTag.value}」标签`, '留痕更新')
-  newCareReason.value = ''
-  showToast('关怀标签及变更依据已写入不可篡改履历')
-}
-
-// ==================== 4. 权责清单规则试算与在线配置（R39） ====================
-const RULE_CATEGORIES = ['安全生产', '矛盾纠纷', '生态环保', '物业服务', '12345热线']
-const ruleCatFilter = ref('安全生产')
+// ==================== 2. 权责清单规则试算与在线配置（对齐 6 项基本职责） ====================
+const RULE_CATEGORIES = [...EVENT_CATEGORIES, '12345热线']
+const ruleCatFilter = ref('公共安全隐患排查')
 
 function getSimOptionsForFilter(filter) {
   if (filter === '全部') {
@@ -567,17 +447,17 @@ function getSimOptionsForFilter(filter) {
 }
 
 const simSubTypeOptions = computed(() => getSimOptionsForFilter(ruleCatFilter.value))
-const simSubTypeKey = ref(getSimOptionsForFilter('安全生产')[0]?.value || `安全生产||${FALLBACK_SUBTYPE_LABEL}`)
+const simSubTypeKey = ref(getSimOptionsForFilter('公共安全隐患排查')[0]?.value || `公共安全隐患排查||${FALLBACK_SUBTYPE_LABEL}`)
 
 watch(ruleCatFilter, (val) => {
   const opts = getSimOptionsForFilter(val)
   if (!opts.some((o) => o.value === simSubTypeKey.value)) {
-    simSubTypeKey.value = opts[0]?.value || `安全生产||${FALLBACK_SUBTYPE_LABEL}`
+    simSubTypeKey.value = opts[0]?.value || `公共安全隐患排查||${FALLBACK_SUBTYPE_LABEL}`
   }
 })
 
 const simRuleResult = computed(() => {
-  const [cat = '安全生产', sub = FALLBACK_SUBTYPE_LABEL] = String(simSubTypeKey.value || '').split('||')
+  const [cat = '公共安全隐患排查', sub = FALLBACK_SUBTYPE_LABEL] = String(simSubTypeKey.value || '').split('||')
   return matchEventRule(store.eventRules, {
     category: cat,
     subType: sub,
@@ -596,15 +476,15 @@ const editingRuleId = ref('')
 const ruleDraft = ref(null)
 const showNewRuleForm = ref(false)
 const newRuleDraft = ref({
-  category: '安全生产',
+  category: '公共安全隐患排查',
   subType: '',
   urgency: '紧急',
-  acceptRole: '街道网格办',
+  acceptRole: '社区安全专干',
   dispatchOwner: '街道应急管理办 + 属地社区',
   deadlineHours: 24,
   yellowPct: 70,
-  reviewRole: '街道分管领导',
-  defaultCc: ['所属社区书记', '街道网格办主任']
+  reviewRole: '街道安全生产分管领导',
+  defaultCc: ['所属社区书记', '街道安全生产分管领导']
 })
 
 function startEditRule(r) {
@@ -849,14 +729,21 @@ const workloadRows = computed(() => {
     const liveOpen = staffEvents.filter((e) => e.stage !== '已办结').length
     const liveDone = staffEvents.filter((e) => e.stage === '已办结').length
 
-    // 月度/半年度在实时台账基础上叠加历史归档基数，保证掌上端新增一条实时+1，同时周期切换直观有区分
-    const histSelf = pm.baseMult * (12 + ((idx * 3) % 7))
-    const histUp = pm.baseMult * (4 + (idx % 4))
+    // 严格按客户 6 项基本职责分列统计（实时事件 + 周期历史归档基数，手机端申报即时 +1）
+    const baseSeed = [4, 2, 3, 2, 2, 3]
+    const dutyCounts = GRID_DUTIES.map((d, dIdx) => {
+      const liveCount = staffEvents.filter((e) => e.category === d.name).length
+      const histCount = pm.baseMult * (baseSeed[dIdx] + ((idx + dIdx) % 3))
+      return liveCount + histCount
+    })
+    const histTotal = pm.baseMult * baseSeed.reduce((acc, v, dIdx) => acc + v + ((idx + dIdx) % 3), 0)
+    const histSelf = Math.round(histTotal * 0.72)
+    const histUp = Math.max(0, histTotal - histSelf)
     const selfClosed = liveSelf + histSelf
     const escalated = liveUp + histUp
     const openCount = liveOpen
-    const doneCount = liveDone + histSelf + histUp
-    const totalCount = selfClosed + escalated
+    const doneCount = liveDone + histTotal
+    const totalCount = dutyCounts.reduce((a, b) => a + b, 0)
     const kmTotal = +(p.km * pm.kmMult).toFixed(1)
     const isAnom = p.stayMinutes > store.patrolThreshold && p.superviseStatus !== '豁免正常'
     const score = p.superviseStatus === '违规扣分'
@@ -868,6 +755,7 @@ const workloadRows = computed(() => {
           : 93
     return {
       ...p,
+      dutyCounts,
       selfClosed,
       escalated,
       openCount,
@@ -882,7 +770,12 @@ const workloadRows = computed(() => {
 
 const workloadTotals = computed(() => {
   const rows = workloadRows.value
+  const dutyTotals = GRID_DUTIES.map((d, idx) => ({
+    ...d,
+    count: rows.reduce((a, r) => a + (r.dutyCounts[idx] || 0), 0)
+  }))
   return {
+    dutyTotals,
     totalCount: rows.reduce((a, r) => a + r.totalCount, 0),
     selfClosed: rows.reduce((a, r) => a + r.selfClosed, 0),
     escalated: rows.reduce((a, r) => a + r.escalated, 0),
@@ -895,21 +788,21 @@ const workloadTotals = computed(() => {
 
 function exportWorkloadCsv() {
   exportRealCsv(
-    `长河街道网格员工作量考核_${scope.value}_${activePeriodMeta.value.label}`,
-    ['网格员', '所属社区', '责任网格', '自办闭环(件)', '上报协调(件)', '处置中(件)', '已办结(件)', '巡查里程(公里)', '最长停留', '异常核查状态', '考核得分'],
+    `长河街道网格员工作量分类统计_${scope.value}_${activePeriodMeta.value.label}`,
+    ['网格员', '所属社区', '责任网格', ...GRID_DUTIES.map((d) => `${d.short}(件)`), '事件合计(件)', '自办闭环(件)', '巡查里程(公里)', '最长停留', '考核得分'],
     workloadRows.value.map((r) => [
-      r.staff, r.community, r.grid, r.selfClosed, r.escalated, r.openCount, r.doneCount, r.kmTotal,
-      formatStayDuration(r.stayMinutes), r.isAnom ? `超阈值(${formatStayDuration(r.stayMinutes)})` : r.superviseStatus, r.score
+      r.staff, r.community, r.grid, ...r.dutyCounts, r.totalCount, r.selfClosed, r.kmTotal,
+      formatStayDuration(r.stayMinutes), r.score
     ])
   )
-  addAuditLog(`导出「${activePeriodMeta.value.label}」网格员工作量统计表（${workloadRows.value.length} 人）`, '授权导出')
-  showToast(`已导出「${activePeriodMeta.value.label}」网格员工作量明细 CSV`)
+  addAuditLog(`导出「${activePeriodMeta.value.label}」网格员工作量分类统计表（${workloadRows.value.length} 人）`, '授权导出')
+  showToast(`已导出「${activePeriodMeta.value.label}」网格员工作量统计 CSV`)
 }
 
 function exportEventsReal() {
   exportRealCsv(
-    `长河街道网格事件明细报表_${scope.value}_${activePeriodMeta.value.label}`,
-    ['来源', '12345工单号', '事项标题', '事件条线', '事项子类', '所属社区', '处置路径', '抄送领导', '处置单位', '当前状态', '已耗/时限(h)', '上报时间'],
+    `长河街道网格事件闭环明细_${scope.value}_${activePeriodMeta.value.label}`,
+    ['来源', '12345工单号', '事项标题', '事件分类', '事项子类', '所属社区', '处置路径', '抄送领导', '处置单位', '当前状态', '已耗/时限(h)', '上报时间'],
     scopedAllEvents.value.map((e) => [
       e.source || '网格自报',
       e.hotlineNo || '-',
@@ -920,7 +813,7 @@ function exportEventsReal() {
       e.handleMode || '上报协调',
       (e.ccLeaders || []).join('、') || '-',
       e.owner,
-      e.handleMode === '自办闭环' ? '自办闭环' : e.stage,
+      e.handleMode === '自办闭环' ? '自办闭环' : e.returned ? '待补材料' : e.stage,
       `${e.elapsedHours}/${e.deadlineHours}`,
       e.createdAt
     ])
@@ -932,29 +825,28 @@ function exportEventsReal() {
 function executeOfficialPrint() {
   const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   const printTime = nowStr()
+  const dutyHeaders = GRID_DUTIES.map((d) => `<th>${esc(d.short)}</th>`).join('')
   const workloadTrs = workloadRows.value.map((r, i) => `
     <tr>
       <td class="c">${i + 1}</td>
       <td><b>${esc(r.staff)}</b></td>
-      <td>${esc(r.community)} · ${esc(r.grid)}</td>
+      <td>${esc(r.community)}·${esc(r.grid)}</td>
+      ${r.dutyCounts.map((n) => `<td class="r">${n}</td>`).join('')}
+      <td class="r"><b>${r.totalCount}</b></td>
       <td class="r">${r.selfClosed}</td>
-      <td class="r">${r.escalated}</td>
-      <td class="r">${r.openCount}</td>
-      <td class="r">${r.doneCount}</td>
-      <td class="r">${r.kmTotal} km</td>
-      <td class="c ${r.isAnom ? 'bad' : ''}">${esc(formatStayDuration(r.stayMinutes))}${r.isAnom ? ' (异常)' : ''}</td>
-      <td class="r"><b>${r.score} 分</b></td>
+      <td class="r">${r.kmTotal}km</td>
+      <td class="r"><b>${r.score}分</b></td>
     </tr>`).join('')
 
   const eventTrs = scopedAllEvents.value.slice(0, 20).map((e, i) => `
     <tr>
       <td class="c">${i + 1}</td>
-      <td class="c">${esc(e.source || '网格自报')}</td>
+      <td class="c">${esc(getDutyMeta(e.category).short)}</td>
       <td>${esc(e.title)}${e.hotlineNo ? `<br/><small>${esc(e.hotlineNo)}</small>` : ''}</td>
       <td>${esc(e.community)}</td>
       <td class="c">${esc(e.handleMode || '上报协调')}</td>
       <td>${esc((e.ccLeaders || []).map((l) => l.split('（')[0]).join('、') || '-')}</td>
-      <td class="c">${esc(e.handleMode === '自办闭环' ? '自办闭环' : e.stage)}</td>
+      <td class="c">${esc(e.handleMode === '自办闭环' ? '自办闭环' : e.returned ? '待补材料' : e.stage)}</td>
       <td class="c">${esc(e.elapsedHours)}/${esc(e.deadlineHours)}h</td>
     </tr>`).join('')
 
@@ -962,10 +854,10 @@ function executeOfficialPrint() {
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<title>长河街道网格化管理明细报表</title>
+<title>长河街道网格员工作量分类考核表</title>
 <style>
-  @page { size: A4 portrait; margin: 14mm 12mm; }
-  body { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; color: #111827; font-size: 11.5px; line-height: 1.5; margin: 0; }
+  @page { size: A4 portrait; margin: 14mm 10mm; }
+  body { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; color: #111827; font-size: 11px; line-height: 1.5; margin: 0; }
   .red-head { text-align: center; border-bottom: 2.5px solid #b81c28; padding-bottom: 10px; margin-bottom: 12px; }
   .red-head h1 { margin: 0 0 4px; font-size: 20px; color: #b81c28; letter-spacing: 2px; }
   .red-head p { margin: 0; font-size: 12px; color: #4b5563; }
@@ -976,11 +868,10 @@ function executeOfficialPrint() {
   .sum-cell strong { font-size: 16px; color: #111827; }
   h2 { font-size: 13.5px; margin: 14px 0 6px; padding-left: 8px; border-left: 3px solid #b81c28; }
   table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
-  th, td { border: 1px solid #9ca3af; padding: 5px 6px; vertical-align: middle; }
+  th, td { border: 1px solid #9ca3af; padding: 5px 5px; vertical-align: middle; }
   th { background: #f3f4f6; font-weight: 700; text-align: center; }
   td.c { text-align: center; }
   td.r { text-align: right; font-variant-numeric: tabular-nums; }
-  td.bad { color: #b91c1c; font-weight: 700; }
   small { color: #6b7280; font-size: 10px; }
   .sign-row { display: flex; justify-content: space-between; margin-top: 22px; padding-top: 10px; border-top: 1px dashed #9ca3af; font-size: 12px; }
 </style>
@@ -988,7 +879,7 @@ function executeOfficialPrint() {
 <body>
   <div class="red-head">
     <h1>德州市天衢新区长河街道办事处</h1>
-    <p>网格化管理工作量考核与事件闭环明细报表（电子归档替代纸质留存）</p>
+    <p>网格化管理工作量分类考核与事件闭环明细报表（电子归档替代纸质台账）</p>
   </div>
   <div class="meta-row">
     <span><b>辖区范围：</b>${esc(scope.value)}</span>
@@ -999,21 +890,21 @@ function executeOfficialPrint() {
   </div>
   <div class="summary-box">
     <div class="sum-cell"><span>周期事件总数</span><strong>${workloadTotals.value.totalCount} 件</strong></div>
-    <div class="sum-cell"><span>网格员自办闭环</span><strong>${workloadTotals.value.selfClosed} 件</strong></div>
-    <div class="sum-cell"><span>上报领导协调</span><strong>${workloadTotals.value.escalated} 件</strong></div>
+    <div class="sum-cell"><span>自办闭环量</span><strong>${workloadTotals.value.selfClosed} 件</strong></div>
+    <div class="sum-cell"><span>上报协调量</span><strong>${workloadTotals.value.escalated} 件</strong></div>
     <div class="sum-cell"><span>12345热线 / 停留异常</span><strong>${workloadTotals.value.hotlineCount} 件 / ${workloadTotals.value.anomalyCount} 人</strong></div>
   </div>
-  <h2>一、网格员工作量与轨迹考勤统计明细</h2>
+  <h2>一、网格员分类工作量考核明细表</h2>
   <table>
     <thead>
-      <tr><th>序号</th><th>网格员</th><th>所属社区与网格</th><th>自办闭环</th><th>上报协调</th><th>处置中</th><th>已办结</th><th>巡查里程</th><th>最长停留</th><th>考核得分</th></tr>
+      <tr><th>序号</th><th>网格员</th><th>社区与网格</th>${dutyHeaders}<th>合计</th><th>自办</th><th>里程</th><th>得分</th></tr>
     </thead>
     <tbody>${workloadTrs}</tbody>
   </table>
-  <h2>二、近期网格事件闭环与 12345 督办明细（前 ${Math.min(20, scopedAllEvents.value.length)} 条）</h2>
+  <h2>二、近期网格事件与 12345 闭环明细（前 ${Math.min(20, scopedAllEvents.value.length)} 条）</h2>
   <table>
     <thead>
-      <tr><th>序号</th><th>来源</th><th>事项标题 / 工单号</th><th>所属社区</th><th>处置路径</th><th>抄送领导</th><th>状态</th><th>耗时/时限</th></tr>
+      <tr><th>序号</th><th>分类</th><th>事项标题 / 工单号</th><th>社区</th><th>路径</th><th>抄送领导</th><th>状态</th><th>耗时/时限</th></tr>
     </thead>
     <tbody>${eventTrs}</tbody>
   </table>
@@ -1054,92 +945,268 @@ onBeforeUnmount(() => clearInterval(patrolTimer))
 </script>
 
 <template>
-  <AppShell title="网格治理业务" :subtitle="`${scope}实战工作台 · 立体房态 · 权责自动分拨 · 双图核验 · 轨迹防挂机`">
-    <!-- 顶部 6 大实战工作台槽式胶囊页签 -->
+  <AppShell title="网格治理中心" :subtitle="`${scope}网格闭环工作台 · 发现上报 → 按责分拨 → 核验销号 → 工作统计`">
+    <!-- 顶部精简 4 大闭环工作台页签 -->
     <nav class="ui-tabs">
       <button type="button" :class="{ active: activeTab === 'triage' }" @click="activeTab = 'triage'"><Inbox :size="15" /> 事件办理中心</button>
-      <button type="button" :class="{ active: activeTab === 'onemap' }" @click="activeTab = 'onemap'"><Map :size="15" /> 治理一张图·框选统计</button>
-      <button type="button" :class="{ active: activeTab === 'building' }" @click="activeTab = 'building'"><Building :size="15" /> 立体楼栋房态台账</button>
-      <button type="button" :class="{ active: activeTab === 'rules' }" @click="activeTab = 'rules'"><GitBranch :size="15" /> 权责分拨规则</button>
+      <button type="button" :class="{ active: activeTab === 'rules' }" @click="activeTab = 'rules'"><GitBranch :size="15" /> 权责分拨清单</button>
       <button type="button" :class="{ active: activeTab === 'patrol' }" @click="activeTab = 'patrol'"><Navigation :size="15" /> 巡查轨迹与督办</button>
-      <button type="button" :class="{ active: activeTab === 'analysis' }" @click="activeTab = 'analysis'"><BarChart3 :size="15" /> 分析导出与绩效</button>
+      <button type="button" :class="{ active: activeTab === 'analysis' }" @click="activeTab = 'analysis'"><BarChart3 :size="15" /> 工作统计与打印</button>
     </nav>
 
-    <!-- ==================== 1. 事件办理中心（12345 24h 督办 + 自办闭环 + 抄送知晓 + 双图核验） ==================== -->
+    <!-- ==================== 1. 事件办理中心（6类网格事件 + 12345 24h督办 + 列表/地图落点切换） ==================== -->
     <template v-if="activeTab === 'triage'">
-      <!-- 顶部 12345 热线 24h 督办与视角快切条 -->
-      <section class="panel triage-kpi-strip">
+      <!-- 单行一体化筛选与视图切换栏（零双行堆叠） -->
+      <section class="panel triage-kpi-strip triage-single-bar">
         <div class="tks-metrics">
           <button
             type="button"
             class="tks-pill"
-            :class="{ active: evViewFilter === '全部' }"
-            @click="evViewFilter = '全部'; evStatusFilter = '全部'"
+            :class="{ active: evViewFilter === '全部' && !evCatFilter && evStatusFilter === '全部' }"
+            @click="evViewFilter = '全部'; evCatFilter = ''; evStatusFilter = '全部'"
           >
-            <span>全部事项</span>
-            <strong class="num">{{ scopedAllEvents.length }} 件</strong>
+            <span>全部</span>
+            <strong class="num">{{ scopedAllEvents.length }}</strong>
           </button>
           <button
             type="button"
             class="tks-pill is-hotline"
             :class="{ active: evViewFilter === '12345热线' }"
-            @click="evViewFilter = '12345热线'; evStatusFilter = '全部'"
+            @click="evViewFilter = evViewFilter === '12345热线' ? '全部' : '12345热线'; evStatusFilter = '全部'"
           >
-            <PhoneCall :size="14" />
-            <span>12345 热线（24h）</span>
-            <strong class="num">{{ triageSummary.hotlineTotal }} 件</strong>
-            <em v-if="triageSummary.hotlineOpen" class="tks-sub">在办 {{ triageSummary.hotlineOpen }}</em>
-            <em v-if="triageSummary.hotlineWarn" class="tks-warn">临期/超时 {{ triageSummary.hotlineWarn }}</em>
+            <PhoneCall :size="13" />
+            <span>12345 (24h)</span>
+            <strong class="num">{{ triageSummary.hotlineTotal }}</strong>
+            <em v-if="triageSummary.hotlineWarn" class="tks-warn">临期 {{ triageSummary.hotlineWarn }}</em>
           </button>
           <button
             type="button"
             class="tks-pill is-self"
             :class="{ active: evViewFilter === '自办闭环' }"
-            @click="evViewFilter = '自办闭环'; evStatusFilter = '全部'"
+            @click="evViewFilter = evViewFilter === '自办闭环' ? '全部' : '自办闭环'; evStatusFilter = '全部'"
           >
-            <CheckCircle2 :size="14" />
-            <span>网格自办闭环</span>
-            <strong class="num">{{ triageSummary.selfClosed }} 件</strong>
+            <CheckCircle2 :size="13" />
+            <span>自办闭环</span>
+            <strong class="num">{{ triageSummary.selfClosed }}</strong>
           </button>
           <button
             v-if="role.canViewCc"
             type="button"
             class="tks-pill is-cc"
             :class="{ active: evViewFilter === '抄送知晓' }"
-            @click="evViewFilter = '抄送知晓'; evStatusFilter = '全部'"
+            @click="evViewFilter = evViewFilter === '抄送知晓' ? '全部' : '抄送知晓'; evStatusFilter = '全部'"
           >
-            <Users :size="14" />
-            <span>抄送领导知晓</span>
-            <strong class="num">{{ triageSummary.ccCount }} 件</strong>
+            <Users :size="13" />
+            <span>抄送</span>
+            <strong class="num">{{ triageSummary.ccCount }}</strong>
           </button>
-          <button
-            v-if="evCatFilter"
-            type="button"
-            class="tks-pill active"
-            title="点击清除专项条线筛选"
-            @click="evCatFilter = ''"
-          >
-            <span>专项：{{ evCatFilter }}</span>
-            <X :size="12" />
-          </button>
+
+          <span class="tks-divider" aria-hidden="true"></span>
+
+          <div class="tks-cat-select">
+            <i
+              class="duty-dot"
+              :style="{ background: evCatFilter ? getDutyMeta(evCatFilter).color : '#94a3b8' }"
+            ></i>
+            <AppSelect
+              v-model="evCatFilter"
+              size="sm"
+              style="width: 146px"
+              :options="catFilterSelectOptions"
+            />
+          </div>
         </div>
 
-        <button v-if="role.canDispatch || role.canReturnEvent" type="button" class="btn sm primary tks-sim-btn" @click="handleSimulate12345">
-          <PhoneCall :size="14" /> 模拟接收 12345 派单（24h）
-        </button>
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+          <div class="ui-tabs" style="padding: 2px">
+            <button type="button" :class="{ active: triageDisplayMode === 'list' }" @click="triageDisplayMode = 'list'">
+              <List :size="13" /> 列表办理
+            </button>
+            <button type="button" :class="{ active: triageDisplayMode === 'map' }" @click="triageDisplayMode = 'map'">
+              <Map :size="13" /> 地图落点·框选
+            </button>
+          </div>
+          <button v-if="role.canDispatch || role.canReturnEvent" type="button" class="btn sm primary tks-sim-btn" @click="handleSimulate12345">
+            <PhoneCall :size="14" /> 模拟 12345 派单
+          </button>
+        </div>
       </section>
 
-      <div class="triage-grid">
+      <!-- 方案 A：内置地图落点与矩形框选统计视图（面向事件办理 + 地图双向悬停定位联动） -->
+      <div v-if="triageDisplayMode === 'map'" class="onemap-grid">
+        <section class="panel" style="display: flex; flex-direction: column">
+          <div class="panel-head">
+            <h2>事件空间落点与框选调度（悬停看详情 · 点击直达办理）</h2>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center">
+              <div class="ui-tabs" style="padding: 2px">
+                <button type="button" :class="{ active: oneMapView === 'flat' }" @click="oneMapView = 'flat'">平面框选图</button>
+                <button type="button" :class="{ active: oneMapView === 'city3d' }" @click="oneMapView = 'city3d'; boxActive = false">三维沙盘</button>
+              </div>
+              <button type="button" class="btn sm" :class="{ primary: boxActive }" @click="toggleBoxSelect">
+                <Square :size="13" /> {{ boxActive ? '框选中（在图上拖拽）' : '矩形框选' }}
+              </button>
+              <button
+                v-if="boxedComms.length || evCatFilter || evStatusFilter !== '全部' || evViewFilter !== '全部' || (role.scope === '全街道' && scope !== '全街道')"
+                type="button"
+                class="btn sm"
+                @click="resetMapSelection"
+              >
+                <RotateCcw :size="13" /> 重置选区
+              </button>
+            </div>
+          </div>
+          <div style="height: 540px">
+            <ChangheCity3D
+              v-if="oneMapView === 'city3d'"
+              mode="grid"
+              :dark="false"
+              :compact="true"
+              :selected-community="scope"
+              :hovered-community="hoveredMapComm"
+              :selected-event-id="hoveredMapEvId"
+              :slice="evCatFilter === '公共安全隐患排查' ? 'safety' : 'governance'"
+              :events="mapVisibleEvents"
+              @select-community="handleMapSelectCommunity"
+              @select-event="(ev) => { selectedEvId = ev.id; triageDisplayMode = 'list' }"
+              @webgl-fallback="oneMapView = 'flat'"
+            />
+            <GeoMap
+              v-else
+              mode="grid"
+              :selected-community="scope"
+              :hovered-community="hoveredMapComm"
+              :highlighted-event-id="hoveredMapEvId"
+              :focus-coord="mapFocusCoord"
+              :events="mapVisibleEvents"
+              :box-select-active="boxActive"
+              @box-selected="(arr) => { boxedComms = arr; boxActive = false; showToast(`已框选命中 ${arr.length} 个社区，右侧事件态势已实时联动`) }"
+              @select-community="handleMapSelectCommunity"
+              @hover-community="(name) => { hoveredMapComm = name || '' }"
+              @hover-event="(ev) => { hoveredMapEvId = ev?.id || '' }"
+              @select-event="(ev) => { selectedEvId = ev.id; triageDisplayMode = 'list' }"
+            />
+          </div>
+        </section>
+
+        <aside class="panel map-side-panel">
+          <div class="panel-head">
+            <h2>{{ boxedComms.length ? `框选区域（${boxedComms.length} 社区）` : scope === '全街道' ? '全街道事件态势' : `${scope}事件态势` }}</h2>
+            <span class="tag st-run num">{{ mapVisibleEvents.length }} / {{ mapAreaStats.total }} 件</span>
+          </div>
+          <div class="panel-body map-side-body">
+            <div v-if="boxedComms.length" class="map-box-chips">
+              <span>已框选：{{ boxedComms.join('、') }}</span>
+            </div>
+
+            <!-- 1. 选区事件办理态势 4 格（点击直接联动过滤地图落点） -->
+            <div class="map-ev-kpi4">
+              <button
+                type="button"
+                class="mek-card is-bad"
+                :class="{ active: evStatusFilter === '待受理' }"
+                @click="toggleMapStatusFilter('待受理')"
+              >
+                <span>待受理</span>
+                <strong class="num">{{ mapAreaStats.pending }}</strong>
+              </button>
+              <button
+                type="button"
+                class="mek-card is-warn"
+                :class="{ active: evStatusFilter === '在办' }"
+                @click="toggleMapStatusFilter('在办')"
+              >
+                <span>在办/复核</span>
+                <strong class="num">{{ mapAreaStats.processing }}</strong>
+              </button>
+              <button
+                type="button"
+                class="mek-card is-run"
+                :class="{ active: evViewFilter === '12345热线' }"
+                @click="evViewFilter = evViewFilter === '12345热线' ? '全部' : '12345热线'; evStatusFilter = '全部'"
+              >
+                <span>12345热线</span>
+                <strong class="num">{{ mapAreaStats.hotline }}</strong>
+              </button>
+              <button
+                type="button"
+                class="mek-card is-ok"
+                :class="{ active: evStatusFilter === '已办结' }"
+                @click="toggleMapStatusFilter('已办结')"
+              >
+                <span>已办结({{ mapAreaStats.closeRate }}%)</span>
+                <strong class="num">{{ mapAreaStats.done }}</strong>
+              </button>
+            </div>
+
+            <!-- 2. 选区六类事件分布（点击联动筛选地图与下方列表） -->
+            <div class="map-duty-grid">
+              <button
+                v-for="d in mapAreaStats.dutyBreakdown"
+                :key="d.id"
+                type="button"
+                class="mdg-pill"
+                :class="{ active: evCatFilter === d.name }"
+                @click="evCatFilter = evCatFilter === d.name ? '' : d.name"
+              >
+                <i class="duty-dot" :style="{ background: d.color }"></i>
+                <span>{{ d.short }}</span>
+                <strong class="num">{{ d.count }}</strong>
+              </button>
+            </div>
+
+            <!-- 3. 选区命中事件列表（悬停高亮地图点位 · 点定位缩放 · 点卡片直达办理） -->
+            <div class="tl-head" style="display: flex; justify-content: space-between; align-items: center">
+              <span>命中事件（悬停联动地图）</span>
+              <small v-if="evStatusFilter !== '全部' || evCatFilter || evViewFilter !== '全部'" style="color: var(--primary); cursor: pointer" @click="evCatFilter = ''; evStatusFilter = '全部'; evViewFilter = '全部'">
+                清除过滤
+              </small>
+            </div>
+            <div class="inbox-list map-ev-list">
+              <div
+                v-for="e in mapVisibleEvents"
+                :key="e.id"
+                class="inbox-item map-ev-row"
+                :class="{ 'is-map-hl': hoveredMapEvId === e.id }"
+                @mouseenter="hoveredMapEvId = e.id"
+                @mouseleave="hoveredMapEvId = ''"
+                @click="selectedEvId = e.id; triageDisplayMode = 'list'"
+              >
+                <div class="ii-top">
+                  <span class="tag" :class="e.stage === '已办结' ? 'st-ok' : (e.stage === '待受理' || e.returned) ? 'st-bad' : 'st-warn'">
+                    {{ e.handleMode === '自办闭环' ? '自办闭环' : e.returned ? '待补材料' : e.stage }}
+                  </span>
+                  <small>{{ getDutyMeta(e.category).short }} · {{ e.community }}</small>
+                  <button
+                    type="button"
+                    class="map-loc-btn"
+                    title="在地图中居中定位该事件"
+                    @click.stop="focusMapEvent(e)"
+                  >
+                    <MapPin :size="11" /> 定位
+                  </button>
+                </div>
+                <strong>{{ e.title }}</strong>
+                <small style="color: var(--ink-soft)">{{ e.subType || e.owner }} · {{ e.elapsedHours }}/{{ e.deadlineHours }}h</small>
+              </div>
+              <div v-if="!mapVisibleEvents.length" style="padding: 20px 10px; text-align: center; font-size: 12px; color: var(--ink-soft)">
+                当前选区与筛选条件下暂无命中事件
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      <div v-else class="triage-grid">
         <section class="panel inbox-panel">
           <div class="panel-head">
-            <h2>事件收件箱<small v-if="evViewFilter !== '全部'" class="head-sub"> · {{ evViewFilter }}</small></h2>
+            <h2>事件收件箱<small v-if="evCatFilter" class="head-sub"> · {{ getDutyMeta(evCatFilter).short }}</small></h2>
             <span class="num">{{ visibleEvents.length }} 件</span>
           </div>
           <div class="inbox-filter-bar">
-            <input v-model="evKeyword" type="search" class="field-input" placeholder="搜索事项、12345单号、社区或抄送领导" style="margin-bottom: 8px" />
+            <input v-model="evKeyword" type="search" class="field-input" placeholder="搜索事项、子类、12345单号、社区或抄送领导" style="margin-bottom: 8px" />
             <div style="display: flex; gap: 4px; flex-wrap: wrap">
               <button
-                v-for="st in ['全部', '待受理', '待补充', '待派单', '处置中', '待复核', '已办结']"
+                v-for="st in ['全部', ...EVENT_STAGES]"
                 :key="st"
                 type="button"
                 class="btn sm"
@@ -1160,8 +1227,8 @@ onBeforeUnmount(() => clearInterval(patrolTimer))
               @click="selectedEvId = e.id; showReturnBox = false; showCcPicker = false"
             >
               <div class="ii-top">
-                <span class="tag" :class="e.stage === '已办结' ? 'st-ok' : (e.stage === '待受理' || e.stage === '待补充') ? 'st-bad' : 'st-warn'">
-                  {{ e.handleMode === '自办闭环' ? '自办闭环' : e.stage }}
+                <span class="tag" :class="e.stage === '已办结' ? 'st-ok' : (e.stage === '待受理' || e.returned) ? 'st-bad' : 'st-warn'">
+                  {{ e.handleMode === '自办闭环' ? '自办闭环' : e.returned ? '待补材料' : e.stage }}
                 </span>
                 <span v-if="e.source === '12345热线'" class="tag st-run">12345</span>
                 <span v-if="e.stage !== '已办结'" class="tag" :class="getSlaMeta(e).cls">{{ getSlaMeta(e).text }}</span>
@@ -1169,7 +1236,7 @@ onBeforeUnmount(() => clearInterval(patrolTimer))
               </div>
               <strong>{{ e.title }}</strong>
               <small>
-                {{ e.community }} · {{ e.category }} · {{ e.owner }}
+                {{ e.community }} · {{ getDutyMeta(e.category).short }} · {{ e.subType || e.owner }}
                 <template v-if="e.ccLeaders?.length"> · 抄送{{ e.ccLeaders.length }}人</template>
               </small>
             </button>
@@ -1181,14 +1248,44 @@ onBeforeUnmount(() => clearInterval(patrolTimer))
 
         <section v-if="activeEv" class="panel">
           <div class="panel-head">
-            <h2>事件全景卷宗与双图核验</h2>
+            <h2>卷宗详情与闭环进度</h2>
             <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap">
-              <span v-if="activeEv.source === '12345热线'" class="tag st-run">12345热线{{ activeEv.hotlineNo ? ` · ${activeEv.hotlineNo}` : '' }}</span>
+              <span class="tag st-run">{{ getDutyMeta(activeEv.category).short }}</span>
+              <span v-if="activeEv.source === '12345热线'" class="tag st-run">12345{{ activeEv.hotlineNo ? ` · ${activeEv.hotlineNo}` : '' }}</span>
               <span class="tag" :class="activeEv.handleMode === '自办闭环' ? 'st-ok' : 'st-neutral'">{{ activeEv.handleMode || '上报协调' }}</span>
-              <span class="tag" :class="activeEv.stage === '已办结' ? 'st-ok' : 'st-warn'">{{ activeEv.handleMode === '自办闭环' ? '自办闭环' : activeEv.stage }}</span>
+              <span class="tag" :class="activeEv.stage === '已办结' ? 'st-ok' : activeEv.returned ? 'st-bad' : 'st-warn'">
+                {{ activeEv.handleMode === '自办闭环' ? '自办闭环' : activeEv.returned ? '待补材料' : activeEv.stage }}
+              </span>
             </div>
           </div>
           <div class="panel-body">
+            <!-- 4 步极简闭环进度条（按记录类型动态文案） -->
+            <div class="closed-loop-bar">
+              <div
+                v-for="(stepLabel, sIdx) in (
+                  resolveEventRecordType(activeEv) === 'data_update'
+                    ? ['1. 选定基础台账项', '2. 录入变更数值与备注', '3. 同步刷新社区底数', '4. 自动归档计入工作量']
+                    : resolveEventRecordType(activeEv) === 'promo'
+                      ? ['1. 确定法治宣传主题', '2. 开展现场宣讲发动', '3. 登记人数与现场照', '4. 直接归档计入工作量']
+                      : resolveEventRecordType(activeEv) === 'patrol_clue' && activeEv.handleMode === '自办闭环'
+                        ? ['1. 巡查/走访到位', '2. 核对片区与状态', '3. 确认平稳无异常', '4. 留痕归档免打扰']
+                        : activeEv.handleMode === '自办闭环'
+                          ? ['1. 网格员现场发现', '2. 现场调解/劝改', '3. 对比照上传留痕', '4. 自动闭环计入统计']
+                          : ['1. 网格发现上报', '2. 一键按责派单', '3. 处置回传凭证', '4. 复核销号归档']
+                )"
+                :key="stepLabel"
+                class="clb-step"
+                :class="{ done: getStageStepIndex(activeEv) > sIdx || activeEv.stage === '已办结', current: getStageStepIndex(activeEv) === sIdx && activeEv.stage !== '已办结' }"
+              >
+                <span>{{ stepLabel }}</span>
+              </div>
+            </div>
+
+            <div v-if="activeEv.category === '重点人员协管'" class="privacy-notice-bar">
+              <ShieldAlert :size="14" />
+              <span><strong>隐私脱敏保护：</strong>重点人员协管事项按保密口径仅展示脱敏编号与片区风险研判，不暴露个人真实姓名与身份证号。</span>
+            </div>
+
             <h3 style="margin: 0 0 6px; font-size: 16px">{{ activeEv.title }}</h3>
             <p style="margin: 0 0 12px; color: var(--ink-muted)">{{ activeEv.description }}</p>
 
@@ -1255,11 +1352,109 @@ onBeforeUnmount(() => clearInterval(patrolTimer))
               <strong>退回补充 / 重办意见：</strong>{{ activeEv.returnReason }}
             </div>
 
-            <!-- 整改前 / 整改后双图水印并排核验器 -->
-            <div class="dual-photo-box">
+            <!-- 按记录类型自适应展示：楼栋/车辆数据变更单 / 宣传留痕卡 / 巡查协管卡 / 双图对比核验 -->
+            <div v-if="resolveEventRecordType(activeEv) === 'data_update'" class="record-typed-card is-data">
+              <template v-if="activeEv.extraData?.subKind === 'vehicle'">
+                <div class="rtc-head">
+                  <strong>重点车辆单车登记台账</strong>
+                  <span class="tag st-ok">{{ activeEv.extraData?.opType || '车辆登记' }}</span>
+                </div>
+                <div class="rtc-diff-grid">
+                  <div><span>车牌号码</span><strong class="num">{{ activeEv.extraData.plate }}</strong></div>
+                  <div><span>重点车辆类型</span><strong>{{ activeEv.extraData.vehicleType }}</strong></div>
+                  <div><span>常停位置</span><strong>{{ activeEv.extraData.location || activeEv.address }}</strong></div>
+                </div>
+              </template>
+              <template v-else-if="activeEv.extraData?.changes?.length">
+                <div class="rtc-head">
+                  <strong>地图楼栋档案变更对照（已同步底图）</strong>
+                  <span class="tag st-ok">{{ activeEv.extraData?.changeType || '楼栋更新' }}</span>
+                </div>
+                <div class="rtc-bldg-bar">
+                  <span>建筑楼栋：<b>{{ activeEv.extraData.buildingName || activeEv.address }}</b></span>
+                  <span v-if="activeEv.extraData.unitLabel">目标楼层/户室：<b>{{ activeEv.extraData.unitLabel }}</b></span>
+                </div>
+                <div class="rtc-changes-list">
+                  <div v-for="(ch, idx) in activeEv.extraData.changes" :key="idx" class="rtc-change-row">
+                    <span class="rcr-field">{{ ch.field }}</span>
+                    <span class="rcr-before">{{ ch.before }}</span>
+                    <span class="rcr-arrow">→</span>
+                    <strong class="rcr-after">{{ ch.after }}</strong>
+                  </div>
+                </div>
+              </template>
+              <template v-else>
+                <div class="rtc-head">
+                  <strong>基础信息台账变更对照</strong>
+                  <span class="tag st-ok">{{ activeEv.extraData?.changeType || '数据更新' }}</span>
+                </div>
+                <div class="rtc-diff-grid">
+                  <div><span>更新数据项</span><strong>{{ activeEv.extraData?.fieldLabel || activeEv.subType }}</strong></div>
+                  <div><span>更新前原值</span><strong class="num">{{ activeEv.extraData?.beforeVal?.toLocaleString?.() ?? '—' }} {{ activeEv.extraData?.unit || '' }}</strong></div>
+                  <div><span>更新后新值</span><strong class="num" style="color: #15803d">{{ activeEv.extraData?.afterVal?.toLocaleString?.() ?? '—' }} {{ activeEv.extraData?.unit || '' }}</strong></div>
+                </div>
+              </template>
+              <p v-if="activeEv.extraData?.note" class="rtc-note"><strong>核实备注：</strong>{{ activeEv.extraData.note }}</p>
+              <EvidencePhoto
+                v-if="activeEv.beforePhoto"
+                :src="activeEv.beforePhoto"
+                :title="activeEv.title"
+                tone="neutral"
+                :location="activeEv.address || `${activeEv.community} · ${activeEv.grid}`"
+                :time="activeEv.createdAt"
+                :person="`网格员 ${activeEv.reporter}`"
+              />
+            </div>
+
+            <div v-else-if="resolveEventRecordType(activeEv) === 'promo'" class="record-typed-card is-promo">
+              <div class="rtc-head">
+                <strong>法律法规政策宣传留痕</strong>
+                <span class="tag st-ok">{{ activeEv.extraData?.format || '现场宣传' }}</span>
+              </div>
+              <div class="rtc-diff-grid">
+                <div><span>宣传主题</span><strong>{{ activeEv.extraData?.theme || activeEv.subType }}</strong></div>
+                <div><span>覆盖群众</span><strong class="num">{{ activeEv.extraData?.audienceCount ?? 45 }} 人次</strong></div>
+                <div><span>发放资料</span><strong class="num">{{ activeEv.extraData?.materialCount ?? 40 }} 份</strong></div>
+              </div>
+              <EvidencePhoto
+                v-if="activeEv.beforePhoto"
+                :src="activeEv.beforePhoto"
+                :title="activeEv.title"
+                tone="edu"
+                :location="activeEv.address || `${activeEv.community} · ${activeEv.grid}`"
+                :time="activeEv.createdAt"
+                :person="`网格员 ${activeEv.reporter}`"
+              />
+            </div>
+
+            <div v-else-if="resolveEventRecordType(activeEv) === 'patrol_clue'" class="record-typed-card is-clue">
+              <div class="rtc-head">
+                <strong>{{ activeEv.category === '重点人员协管' ? '重点人员走访与轨迹研判（脱敏）' : '治安防范协管巡查记录' }}</strong>
+                <span class="tag" :class="activeEv.extraData?.policeLinked ? 'st-bad' : 'st-ok'">
+                  {{ activeEv.extraData?.riskStatus || (activeEv.handleMode === '自办闭环' ? '常态平稳' : '警网直报') }}
+                </span>
+              </div>
+              <div class="rtc-diff-grid">
+                <div><span>对象 / 片区</span><strong>{{ activeEv.extraData?.targetLabel || activeEv.subType }}</strong></div>
+                <div><span>警网联勤</span><strong>{{ activeEv.extraData?.policeLinked ? '已同步警网联勤通报' : '常态巡查无异常' }}</strong></div>
+                <div><span>责任协同</span><strong>{{ activeEv.owner }}</strong></div>
+              </div>
+              <EvidencePhoto
+                v-if="activeEv.beforePhoto"
+                :src="activeEv.beforePhoto"
+                :title="activeEv.title"
+                tone="visit"
+                :location="activeEv.address || `${activeEv.community} · ${activeEv.grid}`"
+                :time="activeEv.createdAt"
+                :person="`网格员 ${activeEv.reporter}`"
+              />
+            </div>
+
+            <!-- 矛盾化解 / 安全隐患 / 社情民意 / 12345：完整双图水印对比核验器 -->
+            <div v-else class="dual-photo-box">
               <div class="dp-card">
                 <div class="dp-label">
-                  <span>上报现场水印照（整改前）</span>
+                  <span>{{ activeEv.category === '矛盾纠纷排查化解' ? '调解现场水印照（处置前）' : '上报现场水印照（整改前）' }}</span>
                   <small>点击查看大图</small>
                 </div>
                 <EvidencePhoto
@@ -1274,13 +1469,13 @@ onBeforeUnmount(() => clearInterval(patrolTimer))
               </div>
               <div class="dp-card">
                 <div class="dp-label">
-                  <span>处置回传水印照（整改后）</span>
+                  <span>{{ activeEv.category === '矛盾纠纷排查化解' ? '和解留痕水印照（处置后）' : '处置回传水印照（整改后）' }}</span>
                   <small v-if="activeEv.afterPhoto">点击查看大图</small>
                 </div>
                 <EvidencePhoto
                   v-if="activeEv.afterPhoto"
                   :src="activeEv.afterPhoto"
-                  :title="`${activeEv.title} · 整改验收`"
+                  :title="`${activeEv.title} · 验收留痕`"
                   tone="after"
                   :location="activeEv.address || `${activeEv.community} · ${activeEv.grid}`"
                   :time="activeEv.history[activeEv.history.length - 1]?.time || activeEv.createdAt"
@@ -1356,11 +1551,8 @@ onBeforeUnmount(() => clearInterval(patrolTimer))
               </div>
 
               <div class="action-btns">
-                <button v-if="activeEv.stage === '待受理'" type="button" class="btn primary" :disabled="!role.canReturnEvent" @click="doAcceptEvent(activeEv)">
-                  审核受理通过
-                </button>
-                <button v-if="activeEv.stage === '待派单'" type="button" class="btn primary" :disabled="!role.canDispatch" @click="doAutoDispatch(activeEv)">
-                  一键按责自动派单
+                <button v-if="activeEv.stage === '待受理'" type="button" class="btn primary" :disabled="!role.canDispatch && !role.canReturnEvent" @click="doAcceptAndDispatch(activeEv)">
+                  一键受理并按责派单
                 </button>
                 <button v-if="activeEv.stage === '处置中'" type="button" class="btn ok" @click="doUploadRectifyPhoto(activeEv)">
                   回传整改后水印照并提请复核
@@ -1411,585 +1603,6 @@ onBeforeUnmount(() => clearInterval(patrolTimer))
       </div>
     </template>
 
-    <!-- ==================== 2. 治理一张图·框选即统计（R34/R36） ==================== -->
-    <div v-else-if="activeTab === 'onemap'" class="onemap-grid">
-      <section class="panel" style="display: flex; flex-direction: column">
-        <div class="panel-head">
-          <h2>网格治理一张图（三维态势穿透 · 矩形框选实时出数）</h2>
-          <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center">
-            <div class="ui-tabs" style="padding: 2px">
-              <button type="button" :class="{ active: oneMapView === 'city3d' }" @click="oneMapView = 'city3d'; boxActive = false">三维沙盘</button>
-              <button type="button" :class="{ active: oneMapView === 'flat' }" @click="oneMapView = 'flat'">框选平面图</button>
-            </div>
-            <AppSelect
-              v-model="mapCatFilter"
-              size="sm"
-              style="width: 124px"
-              :options="[{ value: '全部类别', label: '全部条线' }, ...EVENT_CATEGORIES.map((c) => ({ value: c, label: c }))]"
-            />
-            <button type="button" class="btn sm" :class="{ primary: boxActive }" @click="toggleBoxSelect">
-              <Square :size="13" /> {{ boxActive ? '框选中（在图上拖拽）' : '矩形框选统计' }}
-            </button>
-            <button v-if="boxedComms.length" type="button" class="btn sm" @click="boxedComms = []; boxActive = false">
-              <RotateCcw :size="13" /> 清除选区
-            </button>
-          </div>
-        </div>
-        <div style="height: 520px">
-          <ChangheCity3D
-            v-if="oneMapView === 'city3d'"
-            mode="grid"
-            :dark="false"
-            :compact="true"
-            :selected-community="scope"
-            slice="safety"
-            :events="mapFilteredEvents"
-            @select-community="(name) => { if (role.scope === '全街道' || name === role.scope) store.selectedCommunity = store.selectedCommunity === name ? '全街道' : name }"
-            @select-event="(ev) => { selectedEvId = ev.id; activeTab = 'triage' }"
-            @webgl-fallback="oneMapView = 'flat'"
-          />
-          <GeoMap
-            v-else
-            mode="grid"
-            :selected-community="scope"
-            :events="mapFilteredEvents"
-            :box-select-active="boxActive"
-            @box-selected="(arr) => { boxedComms = arr; boxActive = false; showToast(`已框选命中 ${arr.length} 个社区，右侧统计已实时联动`) }"
-            @select-event="(ev) => { selectedEvId = ev.id; activeTab = 'triage' }"
-          />
-        </div>
-      </section>
-
-      <aside class="panel">
-        <div class="panel-head">
-          <h2>{{ boxedComms.length ? '当前框选区域专项速览' : `${scope}治理底数总览` }}</h2>
-          <span class="tag st-run num">{{ boxStats.count }} 社区</span>
-        </div>
-        <div class="panel-body">
-          <div v-if="boxedComms.length" style="margin-bottom: 10px; font-size: 12px; color: var(--brand-2)">
-            命中社区：{{ boxedComms.join('、') }}
-          </div>
-          <div class="grid-2" style="margin-bottom: 12px">
-            <div class="stat-mini"><span>实有人口</span><strong class="num">{{ boxStats.pop.toLocaleString() }} 人</strong></div>
-            <div class="stat-mini"><span>实有房屋</span><strong class="num">{{ boxStats.homes.toLocaleString() }} 户</strong></div>
-            <div class="stat-mini"><span>市场主体</span><strong class="num">{{ boxStats.ent.toLocaleString() }} 家</strong></div>
-            <div class="stat-mini"><span>责任网格</span><strong class="num">{{ boxStats.grids }} 个</strong></div>
-          </div>
-
-          <button type="button" class="btn primary" style="width: 100%; margin-bottom: 14px" @click="activeTab = 'building'">
-            直达选区「立体楼栋房态剖面图」 ›
-          </button>
-
-          <div class="tl-head">选区在办治理事项（{{ mapFilteredEvents.length }} 件）</div>
-          <div class="inbox-list" style="max-height: 280px">
-            <button v-for="e in mapFilteredEvents" :key="e.id" type="button" class="inbox-item" @click="selectedEvId = e.id; activeTab = 'triage'">
-              <div class="ii-top"><span class="tag st-warn">{{ e.stage }}</span><small>{{ e.community }}</small></div>
-              <strong>{{ e.title }}</strong>
-            </button>
-          </div>
-        </div>
-      </aside>
-    </div>
-
-    <!-- ==================== 3. 立体楼栋房态剖面图（以房管人、以楼聚企，R38+R37） ==================== -->
-    <template v-else-if="activeTab === 'building'">
-      <div class="bldg-top-bar">
-        <div class="grid-type-bar">
-          <button type="button" class="btn sm" :class="{ primary: gridTypeTab === 'residential' }" @click="gridTypeTab = 'residential'">住宅区网格（{{ resProfile.buildingName }}）</button>
-          <button type="button" class="btn sm" :class="{ primary: gridTypeTab === 'commercial' }" @click="gridTypeTab = 'commercial'">商业楼宇网格（星凯国际商务广场）</button>
-          <button type="button" class="btn sm" :class="{ primary: gridTypeTab === 'district' }" @click="gridTypeTab = 'district'">沿街商圈网格（东风东路商业段）</button>
-        </div>
-
-        <div v-if="gridTypeTab === 'residential'" class="bldg-kpi-strip">
-          <span>总户数 <strong class="num">{{ resStats.totalRooms }}</strong> 户</span>
-          <span>实住人口 <strong class="num">{{ resStats.totalPeople }}</strong> 人</span>
-          <span>自住 <strong class="num">{{ resStats.selfCount }}</strong></span>
-          <span>出租 <strong class="num">{{ resStats.rentCount }}</strong></span>
-          <span>空置 <strong class="num">{{ resStats.vacCount }}</strong></span>
-          <span class="kpi-care">关怀 <strong class="num">{{ resStats.careCount }}</strong></span>
-          <span class="kpi-haz">隐患 <strong class="num">{{ resStats.hazardCount }}</strong></span>
-        </div>
-      </div>
-
-      <!-- 形态一：住宅区立体楼栋剖面（固定视口高度，内部平滑滚动 + 电梯速达尺） -->
-      <div v-if="gridTypeTab === 'residential'" class="building-2col">
-        <section class="panel bldg-main-panel">
-          <div class="panel-head bldg-compact-head">
-            <div class="bldg-head-title">
-              <h2>{{ resProfile.buildingName }} · 立体房态剖面</h2>
-              <span class="bldg-type-badge">18层 · 两梯两户</span>
-            </div>
-            <div class="legend-row">
-              <span><i class="lg-sq self"></i>自住</span>
-              <span><i class="lg-sq rent"></i>出租</span>
-              <span><i class="lg-sq vac"></i>空置</span>
-              <span><i class="lg-dot care"></i>关怀</span>
-              <span><i class="lg-dot haz"></i>隐患</span>
-            </div>
-          </div>
-
-          <!-- 紧凑筛选与分区工具栏（单行高密度布局） -->
-          <div class="bldg-toolbar">
-            <div class="bldg-filter-group">
-              <div class="seg-pills" role="group" aria-label="楼层区段筛选">
-                <button
-                  v-for="z in ['全部', '高区', '中区', '低区']"
-                  :key="z"
-                  type="button"
-                  :title="z === '全部' ? '全楼 18 层' : z === '高区' ? '13–18 层' : z === '中区' ? '7–12 层' : '1–6 层'"
-                  :class="{ active: zoneFilter === z }"
-                  @click="zoneFilter = z"
-                >
-                  {{ z === '全部' ? '全楼' : z }}
-                </button>
-              </div>
-
-              <div class="seg-pills" role="group" aria-label="房态筛选">
-                <button
-                  v-for="f in ['全部', '自住', '出租', '空置', '重点关怀', '消防隐患']"
-                  :key="f"
-                  type="button"
-                  :class="{ active: roomFilter === f }"
-                  @click="roomFilter = f"
-                >
-                  {{ f === '重点关怀' ? '关怀' : f === '消防隐患' ? '隐患' : f }}
-                </button>
-              </div>
-            </div>
-
-            <div class="bldg-search-box">
-              <Search :size="12" />
-              <input v-model="roomKeyword" type="text" placeholder="房号 / 户主" />
-            </div>
-          </div>
-
-          <!-- 固定高度建筑剖面舞台：左侧电梯速达尺 + 右侧可滚动真实建筑立面 -->
-          <div class="bldg-stage">
-            <nav class="floor-rail" aria-label="楼层快捷定位">
-              <span class="rail-cap">楼层</span>
-              <div class="rail-list">
-                <button
-                  v-for="fl in resProfile.floors"
-                  :key="fl"
-                  type="button"
-                  class="rail-btn"
-                  :class="{
-                    active: highlightedFloor === fl || (selectedTargetType === 'room' && (selectedRoomKey.endsWith(`-${fl}01`) || selectedRoomKey.endsWith(`-${fl}02`))),
-                    dim: !visibleResFloors.includes(fl)
-                  }"
-                  :title="`${fl}层（${getFloorZone(fl)}）`"
-                  @click="scrollToFloor(fl)"
-                >
-                  <span class="num">{{ fl }}</span>
-                  <i v-if="getFloorSummary(fl).hasHazard" class="rail-dot haz"></i>
-                  <i v-else-if="getFloorSummary(fl).hasCare" class="rail-dot care"></i>
-                </button>
-              </div>
-            </nav>
-
-            <div ref="bldgScrollRef" class="bldg-scroll-viewport">
-              <!-- 建筑女儿墙 / 屋顶天际线 -->
-              <div class="bldg-roof">
-                <div class="roof-parapet"></div>
-                <div class="roof-info">
-                  <strong>{{ resProfile.buildingName }}</strong>
-                  <span>{{ resProfile.propertyOrg }} · 网格长 {{ resProfile.gridLead }} / 网格员 {{ resProfile.gridStaff }}</span>
-                </div>
-              </div>
-
-              <!-- 吸顶单元标头 -->
-              <div class="bldg-unit-header">
-                <div class="buh-unit">一单元 <small>01 户 · 02 户</small></div>
-                <div class="buh-shaft"><Layers :size="13" /> 电梯井</div>
-                <div class="buh-unit">二单元 <small>01 户 · 02 户</small></div>
-              </div>
-
-              <!-- 真实 18 层建筑立面剖面 -->
-              <div class="bldg-elevation-body">
-                <template v-for="fl in visibleResFloors" :key="fl">
-                  <div v-if="fl === 18 || fl === 12 || fl === 6" class="zone-divider-band">
-                    <span>{{ fl === 18 ? '高区住宅层（13–18 层 · 高区直达梯）' : fl === 12 ? '中区住宅层（7–12 层 · 常态巡查区）' : '低区住宅层（1–6 层 · 适老关怀重点区）' }}</span>
-                  </div>
-
-                  <div
-                    class="elevation-floor-row"
-                    :class="{ pulse: highlightedFloor === fl }"
-                    :data-floor="fl"
-                  >
-                    <!-- 一单元两户 -->
-                    <div class="unit-pair">
-                      <button
-                        v-for="rm in ['01', '02']"
-                        :key="`u1-${fl}${rm}`"
-                        type="button"
-                        class="room-cell"
-                        :class="[
-                          resProfile.rooms[`一单元-${fl}${rm}`].status === '自住'
-                            ? 'st-self'
-                            : resProfile.rooms[`一单元-${fl}${rm}`].status === '出租'
-                              ? 'st-rent'
-                              : 'st-vac',
-                          {
-                            selected: selectedTargetType === 'room' && selectedRoomKey === `一单元-${fl}${rm}`,
-                            muted: (roomFilter !== '全部' || roomKeyword.trim()) && !isRoomMatched(resProfile.rooms[`一单元-${fl}${rm}`]),
-                            'has-haz': Boolean(resProfile.rooms[`一单元-${fl}${rm}`].hazard)
-                          }
-                        ]"
-                        @click="selectRoom(`一单元-${fl}${rm}`)"
-                      >
-                        <div class="rc-top">
-                          <strong class="num">{{ fl }}{{ rm }}</strong>
-                          <span class="rc-dots">
-                            <i v-if="resProfile.rooms[`一单元-${fl}${rm}`].hazard" class="lg-dot haz" :title="resProfile.rooms[`一单元-${fl}${rm}`].hazard"></i>
-                            <i v-if="resProfile.rooms[`一单元-${fl}${rm}`].careTags.length" class="lg-dot care" :title="resProfile.rooms[`一单元-${fl}${rm}`].careTags.join('、')"></i>
-                          </span>
-                        </div>
-                        <div class="rc-sub">
-                          <span class="rc-owner">{{ resProfile.rooms[`一单元-${fl}${rm}`].owner }}</span>
-                          <span class="rc-cnt num">{{ resProfile.rooms[`一单元-${fl}${rm}`].peopleCount }}人</span>
-                        </div>
-                      </button>
-                    </div>
-
-                    <!-- 中央电梯井楼层标尺 -->
-                    <div class="shaft-cell" :class="`z-${getFloorZone(fl) === '高区' ? 'hi' : getFloorZone(fl) === '中区' ? 'mid' : 'lo'}`">
-                      <strong class="num">{{ fl }}层</strong>
-                    </div>
-
-                    <!-- 二单元两户 -->
-                    <div class="unit-pair">
-                      <button
-                        v-for="rm in ['01', '02']"
-                        :key="`u2-${fl}${rm}`"
-                        type="button"
-                        class="room-cell"
-                        :class="[
-                          resProfile.rooms[`二单元-${fl}${rm}`].status === '自住'
-                            ? 'st-self'
-                            : resProfile.rooms[`二单元-${fl}${rm}`].status === '出租'
-                              ? 'st-rent'
-                              : 'st-vac',
-                          {
-                            selected: selectedTargetType === 'room' && selectedRoomKey === `二单元-${fl}${rm}`,
-                            muted: (roomFilter !== '全部' || roomKeyword.trim()) && !isRoomMatched(resProfile.rooms[`二单元-${fl}${rm}`]),
-                            'has-haz': Boolean(resProfile.rooms[`二单元-${fl}${rm}`].hazard)
-                          }
-                        ]"
-                        @click="selectRoom(`二单元-${fl}${rm}`)"
-                      >
-                        <div class="rc-top">
-                          <strong class="num">{{ fl }}{{ rm }}</strong>
-                          <span class="rc-dots">
-                            <i v-if="resProfile.rooms[`二单元-${fl}${rm}`].hazard" class="lg-dot haz" :title="resProfile.rooms[`二单元-${fl}${rm}`].hazard"></i>
-                            <i v-if="resProfile.rooms[`二单元-${fl}${rm}`].careTags.length" class="lg-dot care" :title="resProfile.rooms[`二单元-${fl}${rm}`].careTags.join('、')"></i>
-                          </span>
-                        </div>
-                        <div class="rc-sub">
-                          <span class="rc-owner">{{ resProfile.rooms[`二单元-${fl}${rm}`].owner }}</span>
-                          <span class="rc-cnt num">{{ resProfile.rooms[`二单元-${fl}${rm}`].peopleCount }}人</span>
-                        </div>
-                      </button>
-                    </div>
-                  </div>
-                </template>
-
-                <div v-if="!visibleResFloors.length" class="bldg-empty">
-                  当前筛选条件下暂无匹配房户，请切换筛选条件查看。
-                </div>
-
-                <!-- 建筑裙房底座：一层沿街底商 + 地下一层人防车库 -->
-                <div class="bldg-podium">
-                  <div class="podium-head">
-                    <span><Store :size="13" /> 一层沿街底商 / 九小场所</span>
-                    <small>点击商铺在右侧查看安全台账</small>
-                  </div>
-                  <div class="podium-shops-grid">
-                    <button
-                      v-for="sh in resProfile.shops"
-                      :key="sh.id"
-                      type="button"
-                      class="shop-cell"
-                      :class="{ warn: sh.hazard, selected: selectedTargetType === 'shop' && selectedShopId === sh.id }"
-                      @click="selectShop(sh.id)"
-                    >
-                      <div class="sc-top">
-                        <strong>{{ sh.door }}</strong>
-                        <span class="sc-badge" :class="sh.hazard ? 'bad' : 'ok'">{{ sh.hazard ? '待复检' : '正常' }}</span>
-                      </div>
-                      <div class="sc-name">{{ sh.name }}</div>
-                      <small>{{ sh.owner }} · {{ sh.gasAlarm }}</small>
-                    </button>
-                  </div>
-
-                  <button
-                    v-if="resProfile.basement"
-                    type="button"
-                    class="basement-bar"
-                    :class="{ selected: selectedTargetType === 'basement' }"
-                    @click="selectBasement"
-                  >
-                    <span class="bs-tag">地下一层</span>
-                    <span class="bs-name"><Car :size="13" /> {{ resProfile.basement.name.replace('B1 ', '') }}</span>
-                    <span class="bs-meta num">车位 {{ resProfile.basement.parkingTotal }} · 充电口 {{ resProfile.basement.chargingPorts }} · 烟感 {{ resProfile.basement.smokeSensors }}</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- 右侧等高档案面板：支持住宅一户一档 / 底商档案 / 地下设施台账 -->
-        <aside class="panel bldg-detail-panel">
-          <!-- 视图 A：住宅一户一档 -->
-          <template v-if="selectedTargetType === 'room' && activeRoom">
-            <div class="panel-head">
-              <div>
-                <h2>一户一档 · {{ selectedRoomKey }}</h2>
-                <small class="detail-sub">{{ resProfile.buildingName }} · {{ getFloorZone(parseInt(activeRoom.room.slice(0, -2), 10)) }} · 核验人：{{ activeRoom.verifier }}</small>
-              </div>
-              <span
-                class="tag"
-                :class="activeRoom.status === '自住' ? 'st-ok' : activeRoom.status === '出租' ? 'st-run' : 'st-neutral'"
-              >{{ activeRoom.status }}</span>
-            </div>
-            <div class="panel-body detail-scroll-body">
-              <div class="fact-4" style="grid-template-columns: 1fr 1fr">
-                <div><span>户主姓名</span><strong>{{ activeRoom.owner }}</strong></div>
-                <div><span>居住人数</span><strong class="num">{{ activeRoom.peopleCount }} 人</strong></div>
-                <div><span>脱敏手机号</span><strong class="num">{{ maskValue('phone', activeRoom.phone) }}</strong></div>
-                <div><span>脱敏身份证</span><strong class="num">{{ maskValue('idcard', activeRoom.idCard) }}</strong></div>
-              </div>
-
-              <div class="status-switch-row">
-                <span class="sw-label">房态核验切换</span>
-                <div class="seg-pills">
-                  <button
-                    v-for="st in ['自住', '出租', '空置']"
-                    :key="st"
-                    type="button"
-                    :class="{ active: activeRoom.status === st }"
-                    @click="updateRoomStatus(st)"
-                  >{{ st }}</button>
-                </div>
-              </div>
-
-              <div v-if="activeRoom.tenant" class="tenant-box">租户信息：{{ activeRoom.tenant }}</div>
-              <div v-if="activeRoom.hazard" class="return-alert" style="margin-top: 8px">
-                <ShieldAlert :size="14" style="vertical-align: -2px; margin-right: 4px" />
-                当前关联隐患：{{ activeRoom.hazard }}
-              </div>
-
-              <div class="tl-head" style="margin-top: 14px">
-                <HeartHandshake :size="13" style="vertical-align: -2px; margin-right: 4px" />
-                重点关怀对象标签管理
-              </div>
-              <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px">
-                <span v-for="tg in activeRoom.careTags" :key="tg" class="tag st-warn">{{ tg }}</span>
-                <span v-if="!activeRoom.careTags.length" style="font-size: 12px; color: var(--ink-soft)">暂无关怀标签</span>
-              </div>
-
-              <div class="care-add-box">
-                <AppSelect
-                  v-model="newCareTag"
-                  :options="['独居高龄', '低保特困', '重度残障', '退役优抚', '孕产妇关怀']"
-                />
-                <input v-model="newCareReason" class="field-input" placeholder="必填：填写关怀标签变更依据（如入户走访核实）" />
-                <button type="button" class="btn sm primary" @click="addCareTagToRoom">添加标签并写入履历</button>
-              </div>
-
-              <div class="tl-head" style="margin-top: 14px">关怀标签与入户核验履历（最近：{{ activeRoom.lastVerify }}）</div>
-              <div class="tl-list">
-                <div v-for="(lg, idx) in activeRoom.careLogs" :key="idx" class="tl-item">
-                  <strong>{{ lg.action }}</strong>
-                  <small>{{ lg.operator }} · {{ lg.time }}</small>
-                  <p>依据：{{ lg.reason }}</p>
-                </div>
-                <div v-if="!activeRoom.careLogs.length" style="font-size: 12px; color: var(--ink-soft)">暂无标签变更记录</div>
-              </div>
-            </div>
-          </template>
-
-          <!-- 视图 B：一层底商 / 九小场所档案 -->
-          <template v-else-if="selectedTargetType === 'shop' && activeShop">
-            <div class="panel-head">
-              <div>
-                <h2>九小场所档案 · {{ activeShop.door }}</h2>
-                <small class="detail-sub">{{ activeShop.name }}</small>
-              </div>
-              <span class="tag" :class="activeShop.hazard ? 'st-bad' : 'st-ok'">{{ activeShop.hazard ? '存在隐患' : '巡检合格' }}</span>
-            </div>
-            <div class="panel-body detail-scroll-body">
-              <div class="fact-4" style="grid-template-columns: 1fr 1fr">
-                <div><span>经营主体</span><strong>{{ activeShop.name }}</strong></div>
-                <div><span>法定代表人</span><strong>{{ activeShop.owner }}</strong></div>
-                <div><span>脱敏联系电话</span><strong class="num">{{ maskValue('phone', activeShop.phone) }}</strong></div>
-                <div><span>证照状态</span><strong>{{ activeShop.license }}</strong></div>
-              </div>
-              <div class="tenant-box">燃气与消防核验：{{ activeShop.gasAlarm }}</div>
-              <div v-if="activeShop.hazard" class="return-alert" style="margin-top: 10px">
-                当前待闭环隐患：{{ activeShop.hazard }}
-              </div>
-              <div style="margin-top: 14px; display: flex; gap: 8px">
-                <button type="button" class="btn sm primary" style="flex: 1" @click="dispatchShopRecheck(activeShop)">派发九小场所复检任务</button>
-                <button type="button" class="btn sm" @click="selectedTargetType = 'room'">返回住宅户档</button>
-              </div>
-            </div>
-          </template>
-
-          <!-- 视图 C：地下一层人防车库与充电设施台账 -->
-          <template v-else-if="resProfile.basement">
-            <div class="panel-head">
-              <div>
-                <h2>楼宇地下设施台账</h2>
-                <small class="detail-sub">{{ resProfile.buildingName }} · 地下一层人防与消防</small>
-              </div>
-              <span class="tag st-ok">物联在线</span>
-            </div>
-            <div class="panel-body detail-scroll-body">
-              <div class="fact-4" style="grid-template-columns: 1fr 1fr">
-                <div><span>规划机动车位</span><strong class="num">{{ resProfile.basement.parkingTotal }} 个</strong></div>
-                <div><span>非机动车充电口</span><strong class="num">{{ resProfile.basement.chargingPorts }} 路</strong></div>
-                <div><span>消防管网水压</span><strong class="num">{{ resProfile.basement.firePressure }}</strong></div>
-                <div><span>消防烟感温感</span><strong>{{ resProfile.basement.smokeSensors }}</strong></div>
-              </div>
-              <div class="tenant-box">巡查要点：每日早晚高峰核验电动自行车集中充电区温感联动状态，严禁飞线充电与人防通道堆物。</div>
-              <div style="margin-top: 14px">
-                <button type="button" class="btn sm" style="width: 100%" @click="selectedTargetType = 'room'">返回住宅一户一档</button>
-              </div>
-            </div>
-          </template>
-        </aside>
-      </div>
-
-      <!-- 形态二：商业楼宇网格（以楼聚企，同样限高双栏） -->
-      <div v-else-if="gridTypeTab === 'commercial'" class="building-2col">
-        <section class="panel bldg-main-panel">
-          <div class="panel-head">
-            <div class="bldg-head-title">
-              <h2>{{ store.buildingProfiles.commercial.buildingName }} · 楼宇企业剖面</h2>
-              <span class="bldg-type-badge">以楼聚企 · 专属网格</span>
-            </div>
-            <small>网格长：{{ store.buildingProfiles.commercial.gridLead }} · 专职网格员：{{ store.buildingProfiles.commercial.gridStaff }}</small>
-          </div>
-
-          <div class="bldg-toolbar">
-            <div class="seg-pills">
-              <button
-                v-for="z in ['全部', '高区', '中区', '低区', '裙房']"
-                :key="z"
-                type="button"
-                :class="{ active: bizZoneFilter === z }"
-                @click="bizZoneFilter = z"
-              >{{ z === '全部' ? '全部楼层' : z }}</button>
-            </div>
-            <span style="font-size: 12px; color: var(--ink-muted)">共入驻重点载体 <strong class="num">{{ store.buildingProfiles.commercial.floors.length }}</strong> 层</span>
-          </div>
-
-          <div class="biz-scroll-body">
-            <button
-              v-for="fl in visibleBizFloors"
-              :key="fl.floor"
-              type="button"
-              class="biz-floor"
-              :class="{ selected: activeBizFloor && activeBizFloor.floor === fl.floor, warn: fl.safety !== '达标' }"
-              @click="selectedBizFloorNo = fl.floor"
-            >
-              <span class="bf-no num">{{ fl.floor }}</span>
-              <span class="bf-zone">{{ fl.zone }}</span>
-              <div class="bf-main">
-                <strong>{{ fl.company }}</strong>
-                <small>{{ fl.industry }} · 员工 {{ fl.employees }} 人 · 年营收 {{ fl.revenue }}</small>
-              </div>
-              <span class="tag" :class="fl.safety === '达标' ? 'st-ok' : 'st-warn'">{{ fl.safety }}</span>
-            </button>
-          </div>
-        </section>
-
-        <aside v-if="activeBizFloor" class="panel bldg-detail-panel">
-          <div class="panel-head">
-            <div>
-              <h2>一企一档 · {{ activeBizFloor.floor }}</h2>
-              <small class="detail-sub">{{ activeBizFloor.zone }} · {{ activeBizFloor.industry }}</small>
-            </div>
-            <span class="tag" :class="activeBizFloor.safety === '达标' ? 'st-ok' : 'st-warn'">{{ activeBizFloor.safety }}</span>
-          </div>
-          <div class="panel-body detail-scroll-body">
-            <div style="font-size: 15px; font-weight: 700; margin-bottom: 10px; color: var(--ink)">{{ activeBizFloor.company }}</div>
-            <div class="fact-4" style="grid-template-columns: 1fr 1fr">
-              <div><span>所属行业</span><strong>{{ activeBizFloor.industry }}</strong></div>
-              <div><span>在岗员工</span><strong class="num">{{ activeBizFloor.employees }} 人</strong></div>
-              <div><span>年营收规模</span><strong class="num">{{ activeBizFloor.revenue }}</strong></div>
-              <div><span>楼宇联系人</span><strong>{{ activeBizFloor.contact }}</strong></div>
-            </div>
-            <div v-if="activeBizFloor.safety !== '达标'" class="return-alert" style="margin-top: 10px">
-              安全生产待整改事项：{{ activeBizFloor.safety }}
-            </div>
-            <div class="tenant-box" style="margin-top: 10px">
-              网格包保服务：楼宇专职网格员 {{ store.buildingProfiles.commercial.gridStaff }} 按月对接企业用工、惠企政策与消防安检。
-            </div>
-            <button type="button" class="btn sm primary" style="width: 100%; margin-top: 14px" @click="dispatchBizNotice(activeBizFloor)">
-              下发楼宇安全复查 / 助企走访单
-            </button>
-          </div>
-        </aside>
-      </div>
-
-      <!-- 形态三：沿街商圈网格 -->
-      <section v-else class="panel">
-        <div class="panel-head">
-          <h2>{{ store.buildingProfiles.district.streetName }}（沿街商圈双侧门面铺位图）</h2>
-          <small>网格长：{{ store.buildingProfiles.district.gridLead }} · 专职网格员：{{ store.buildingProfiles.district.gridStaff }}</small>
-        </div>
-        <div class="panel-body">
-          <div class="street-side-label">路北沿街商铺</div>
-          <div class="grid-4">
-            <button
-              v-for="sh in store.buildingProfiles.district.northShops"
-              :key="sh.door"
-              type="button"
-              class="shop-cell"
-              :class="{ warn: sh.events > 0, selected: selectedDistrictShop && selectedDistrictShop.door === sh.door }"
-              @click="selectedDistrictShop = sh"
-            >
-              <div class="sc-top">
-                <strong>{{ sh.door }}</strong>
-                <span class="sc-badge" :class="sh.events > 0 ? 'bad' : 'ok'">{{ sh.events > 0 ? '重点关注' : '达标' }}</span>
-              </div>
-              <div class="sc-name">{{ sh.name }}</div>
-              <small>{{ sh.type }} · {{ sh.safety }}</small>
-            </button>
-          </div>
-          <div class="road-divider">━━━ 东风东路便民示范商业轴（东西双向通行） ━━━</div>
-          <div class="street-side-label">路南沿街商铺</div>
-          <div class="grid-4">
-            <button
-              v-for="sh in store.buildingProfiles.district.southShops"
-              :key="sh.door"
-              type="button"
-              class="shop-cell"
-              :class="{ warn: sh.events > 0, selected: selectedDistrictShop && selectedDistrictShop.door === sh.door }"
-              @click="selectedDistrictShop = sh"
-            >
-              <div class="sc-top">
-                <strong>{{ sh.door }}</strong>
-                <span class="sc-badge" :class="sh.events > 0 ? 'bad' : 'ok'">{{ sh.events > 0 ? '重点关注' : '达标' }}</span>
-              </div>
-              <div class="sc-name">{{ sh.name }}</div>
-              <small>{{ sh.type }} · {{ sh.safety }}</small>
-            </button>
-          </div>
-
-          <div v-if="selectedDistrictShop" class="district-selected-bar">
-            <div>
-              <strong>{{ selectedDistrictShop.door }} · {{ selectedDistrictShop.name }}</strong>
-              <small>业态：{{ selectedDistrictShop.type }} · 经营状态：{{ selectedDistrictShop.status }} · 安全核验：{{ selectedDistrictShop.safety }}</small>
-            </div>
-            <span class="tag" :class="selectedDistrictShop.events > 0 ? 'st-warn' : 'st-ok'">近 30 日事件 {{ selectedDistrictShop.events }} 起</span>
-          </div>
-        </div>
-      </section>
-    </template>
-
     <!-- ==================== 4. 权责清单自动分拨规则（支持大类兜底 + 在线动态调整） ==================== -->
     <template v-else-if="activeTab === 'rules'">
       <section class="panel">
@@ -2023,29 +1636,48 @@ onBeforeUnmount(() => clearInterval(patrolTimer))
           </button>
         </div>
 
-        <!-- 固定左对齐试算栏：仅保留「试算事项子类」选择，位置锁定不跳动 -->
+        <!-- 试算验证栏：左选子类，右结构化四列完整展示派单闭环信息 -->
         <div class="rule-sim-bar">
           <div class="rule-sim-controls">
             <label class="rule-sim-field">
-              <span>试算事项子类</span>
-              <AppSelect v-model="simSubTypeKey" size="sm" style="width: 280px" :options="simSubTypeOptions" />
+              <span class="rsf-label">试算事项子类</span>
+              <AppSelect v-model="simSubTypeKey" size="sm" style="width: 100%" :options="simSubTypeOptions" />
             </label>
+            <div class="rsf-meta">
+              <span class="tag st-neutral">{{ simRuleMatch.category }}</span>
+              <span class="tag" :class="simRuleMatch.urgency === '紧急' ? 'st-bad' : 'st-ok'">{{ simRuleMatch.urgency }}件</span>
+            </div>
           </div>
           <div class="rule-sim-result" :class="simRuleResult.matchType === 'exact' ? 'is-exact' : 'is-fallback'">
             <div class="rsr-top">
               <span class="tag" :class="simRuleResult.matchType === 'exact' ? 'st-ok' : 'st-warn'">
                 {{ simRuleResult.matchLabel }}
               </span>
-              <strong>{{ simRuleMatch.subType }}</strong>
-              <span class="num rsr-sla">时限 {{ simRuleMatch.deadlineHours }}h（{{ simRuleMatch.yellowPct }}% 黄牌）</span>
+              <strong class="rsr-title">{{ simRuleMatch.subType }}</strong>
+              <span class="num rsr-sla">办结时限 {{ simRuleMatch.deadlineHours }}h（{{ simRuleMatch.yellowPct }}% 黄牌预警）</span>
             </div>
-            <div class="rsr-detail">
-              <span>自动分拨：<b>{{ simRuleMatch.dispatchOwner }}</b></span>
-              <span>复核：{{ simRuleMatch.reviewRole }}</span>
-              <span v-if="simRuleMatch.defaultCc?.length">
-                默认抄送：{{ simRuleMatch.defaultCc.join('、') }}
-                <small style="color: var(--ink-soft)">（以{{ scope === '全街道' ? '德馨社区' : scope }}为例 → {{ resolveRuleCcLabels(simRuleMatch.defaultCc, scope === '全街道' ? '德馨社区' : scope).map((l) => l.split('（')[0]).join('、') }}）</small>
-              </span>
+            <div class="rsr-kv-grid">
+              <div class="rsr-kv">
+                <span class="rsr-k">① 受理岗位</span>
+                <strong class="rsr-v">{{ simRuleMatch.acceptRole }}</strong>
+              </div>
+              <div class="rsr-kv">
+                <span class="rsr-k">② 自动分拨单位</span>
+                <strong class="rsr-v">{{ simRuleMatch.dispatchOwner }}</strong>
+              </div>
+              <div class="rsr-kv">
+                <span class="rsr-k">③ 复核销号</span>
+                <strong class="rsr-v">{{ simRuleMatch.reviewRole }}</strong>
+              </div>
+              <div class="rsr-kv">
+                <span class="rsr-k">④ 默认抄送（{{ scope === '全街道' ? '以德馨社区为例' : scope }}）</span>
+                <strong class="rsr-v">
+                  {{ simRuleMatch.defaultCc?.length ? simRuleMatch.defaultCc.join('、') : '未设置' }}
+                </strong>
+                <small v-if="simRuleMatch.defaultCc?.length" class="rsr-sub">
+                  推送至：{{ resolveRuleCcLabels(simRuleMatch.defaultCc, scope === '全街道' ? '德馨社区' : scope).map((l) => l.split('（')[0]).join('、') }}
+                </small>
+              </div>
             </div>
           </div>
         </div>
@@ -2473,39 +2105,37 @@ onBeforeUnmount(() => clearInterval(patrolTimer))
         </div>
       </div>
 
-      <!-- 网格员工作量考核表（拆出自办闭环、上报协调、处置中、已办结、里程、停留异常） -->
+      <!-- 网格员工作量分类考核表 -->
       <section class="panel">
         <div class="panel-head">
-          <h2>网格员工作量直观统计（{{ activePeriodMeta.label }} · {{ scope }}）</h2>
-          <span class="tag st-neutral">掌上端自办/上报实时计入</span>
+          <h2>网格员工作量分类统计表（{{ activePeriodMeta.label }} · {{ scope }}）</h2>
+          <span class="tag st-neutral">掌上端上报/自办实时 +1</span>
         </div>
-        <div class="table-wrapper" tabindex="0" role="region" aria-label="网格员工作量考核统计">
+        <div class="table-wrapper" tabindex="0" role="region" aria-label="网格员工作量分类统计">
           <table class="data-table">
             <thead>
               <tr>
                 <th scope="col">网格员</th>
-                <th scope="col">所属社区与网格</th>
+                <th scope="col">社区与网格</th>
+                <th v-for="d in GRID_DUTIES" :key="d.id" scope="col" class="num">{{ d.short }}</th>
+                <th scope="col" class="num">事件合计</th>
                 <th scope="col" class="num">自办闭环</th>
-                <th scope="col" class="num">上报协调</th>
-                <th scope="col" class="num">处置中</th>
-                <th scope="col" class="num">已办结</th>
                 <th scope="col" class="num">巡查里程</th>
-                <th scope="col">最长停留 / 异常核查</th>
-                <th scope="col" class="num">考核得分</th>
+                <th scope="col">停留核查</th>
+                <th scope="col" class="num">得分</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="r in workloadRows" :key="r.id">
                 <th scope="row">{{ r.staff }}</th>
-                <td>{{ r.community }} · {{ r.grid }}</td>
-                <td class="num"><strong style="color: var(--ok, #16a34a)">{{ r.selfClosed }} 件</strong></td>
-                <td class="num">{{ r.escalated }} 件</td>
-                <td class="num">{{ r.openCount }} 件</td>
-                <td class="num">{{ r.doneCount }} 件</td>
-                <td class="num">{{ r.kmTotal }} 公里</td>
+                <td>{{ r.community }}·{{ r.grid }}</td>
+                <td v-for="(cnt, dIdx) in r.dutyCounts" :key="dIdx" class="num">{{ cnt }}</td>
+                <td class="num"><strong>{{ r.totalCount }} 件</strong></td>
+                <td class="num"><strong style="color: var(--ok, #16a34a)">{{ r.selfClosed }}</strong></td>
+                <td class="num">{{ r.kmTotal }}km</td>
                 <td>
                   <span class="tag" :class="r.superviseStatus === '违规扣分' || r.isAnom ? 'st-bad' : 'st-ok'">
-                    {{ r.superviseStatus === '违规扣分' ? '违规扣分' : r.isAnom ? `异常 ${formatStayDuration(r.stayMinutes)}` : `${formatStayDuration(r.stayMinutes)} · 正常` }}
+                    {{ r.superviseStatus === '违规扣分' ? '违规扣分' : r.isAnom ? `异常 ${formatStayDuration(r.stayMinutes)}` : '正常' }}
                   </span>
                 </td>
                 <td class="num">
@@ -2575,7 +2205,7 @@ onBeforeUnmount(() => clearInterval(patrolTimer))
           <div class="print-a4-sheet">
             <div class="a4-red-head">
               <h3>德州市天衢新区长河街道办事处</h3>
-              <p>网格化管理工作量考核与事件闭环明细报表</p>
+              <p>网格化管理工作量分类考核与事件闭环明细报表</p>
             </div>
             <div class="a4-meta">
               <span><b>辖区范围：</b>{{ scope }}</span>
@@ -2584,21 +2214,27 @@ onBeforeUnmount(() => clearInterval(patrolTimer))
               <span><b>制表人：</b>{{ role.userName }}</span>
               <span><b>打印时间：</b>{{ nowStr() }}</span>
             </div>
-            <div class="a4-sec-title">一、网格员工作量与考勤明细</div>
+            <div class="a4-sec-title">一、网格员分类工作量考核明细</div>
             <table class="a4-table">
               <thead>
-                <tr><th>网格员</th><th>社区/网格</th><th>自办闭环</th><th>上报协调</th><th>在办</th><th>已结</th><th>里程</th><th>最长停留</th><th>得分</th></tr>
+                <tr>
+                  <th>网格员</th>
+                  <th>社区/网格</th>
+                  <th v-for="d in GRID_DUTIES" :key="d.id">{{ d.short }}</th>
+                  <th>合计</th>
+                  <th>自办</th>
+                  <th>里程</th>
+                  <th>得分</th>
+                </tr>
               </thead>
               <tbody>
                 <tr v-for="r in workloadRows" :key="r.id">
                   <td><b>{{ r.staff }}</b></td>
                   <td>{{ r.community }}·{{ r.grid }}</td>
+                  <td v-for="(cnt, dIdx) in r.dutyCounts" :key="dIdx" class="num">{{ cnt }}</td>
+                  <td class="num"><b>{{ r.totalCount }}</b></td>
                   <td class="num">{{ r.selfClosed }}</td>
-                  <td class="num">{{ r.escalated }}</td>
-                  <td class="num">{{ r.openCount }}</td>
-                  <td class="num">{{ r.doneCount }}</td>
                   <td class="num">{{ r.kmTotal }}km</td>
-                  <td :style="r.isAnom ? 'color:#b91c1c;font-weight:700' : ''">{{ formatStayDuration(r.stayMinutes) }}{{ r.isAnom ? '(异常)' : '' }}</td>
                   <td class="num"><b>{{ r.score }}</b></td>
                 </tr>
               </tbody>
@@ -4046,10 +3682,10 @@ onBeforeUnmount(() => clearInterval(patrolTimer))
 }
 
 .rule-sim-bar {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  align-items: stretch;
+  gap: 12px;
   padding: 12px 16px;
   border-top: 1px solid var(--line);
   background: var(--sunken);
@@ -4057,28 +3693,41 @@ onBeforeUnmount(() => clearInterval(patrolTimer))
 
 .rule-sim-controls {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  flex: 0 0 auto;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
 }
 
 .rule-sim-field {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  font-weight: 600;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 700;
   color: var(--ink-muted);
 }
 
+.rsf-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .rule-sim-result {
-  flex: 1 1 320px;
   min-width: 0;
-  padding: 8px 12px;
+  padding: 10px 14px;
   border-radius: 7px;
   border: 1px solid var(--line-strong);
   background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .rule-sim-result.is-exact {
@@ -4097,7 +3746,13 @@ onBeforeUnmount(() => clearInterval(patrolTimer))
   gap: 8px;
   flex-wrap: wrap;
   font-size: 13px;
-  margin-bottom: 4px;
+  padding-bottom: 7px;
+  border-bottom: 1px dashed rgba(15, 23, 42, 0.1);
+}
+
+.rsr-title {
+  color: var(--ink);
+  font-size: 13.5px;
 }
 
 .rsr-sla {
@@ -4107,23 +3762,68 @@ onBeforeUnmount(() => clearInterval(patrolTimer))
   color: var(--ink-muted);
 }
 
-.rsr-detail {
+.rsr-kv-grid {
+  display: grid;
+  grid-template-columns: minmax(90px, 0.78fr) minmax(160px, 1.35fr) minmax(90px, 0.82fr) minmax(180px, 1.55fr);
+  gap: 10px;
+  align-items: start;
+}
+
+.rsr-kv {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  font-size: 12px;
-  color: var(--ink-muted);
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding-right: 8px;
+  border-right: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.rsr-kv:last-child {
+  border-right: none;
+  padding-right: 0;
+}
+
+.rsr-k {
+  font-size: 11px;
+  color: var(--ink-soft);
+  line-height: 1.3;
+}
+
+.rsr-v {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.rsr-sub {
+  font-size: 11px;
+  color: var(--ink-soft);
+  line-height: 1.35;
 }
 
 .rule-filter-strip {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   flex-wrap: wrap;
   padding: 10px 16px;
   border-top: 1px solid var(--line);
   background: var(--surface);
+}
+
+@media (max-width: 1180px) {
+  .rule-sim-bar {
+    grid-template-columns: 1fr;
+  }
+  .rsr-kv-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .rsr-kv {
+    border-right: none;
+    padding-right: 0;
+  }
 }
 
 .fallback-lock-tip {
@@ -4574,5 +4274,320 @@ onBeforeUnmount(() => clearInterval(patrolTimer))
   .podium-shops-grid {
     grid-template-columns: 1fr;
   }
+}
+
+.tks-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--line-strong);
+  margin: 0 2px;
+}
+
+.tks-cat-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.map-side-panel {
+  display: flex;
+  flex-direction: column;
+  max-height: 590px;
+}
+
+.map-side-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.map-box-chips {
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--primary) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--primary) 26%, transparent);
+  font-size: 11.5px;
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.map-ev-kpi4 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.mek-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--sunken);
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.mek-card span {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.mek-card strong {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.mek-card.is-bad strong { color: #dc2626; }
+.mek-card.is-warn strong { color: #d97706; }
+.mek-card.is-run strong { color: #1d4ed8; }
+.mek-card.is-ok strong { color: #16a34a; }
+
+.mek-card:hover,
+.mek-card.active {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 8%, var(--surface));
+}
+
+.map-duty-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.mdg-pill {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.mdg-pill strong {
+  margin-left: auto;
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.mdg-pill:hover,
+.mdg-pill.active {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 9%, var(--surface));
+  color: var(--primary);
+}
+
+.map-ev-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.map-ev-list::-webkit-scrollbar {
+  display: none;
+}
+
+.map-ev-row {
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.map-ev-row.is-map-hl {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 7%, var(--surface));
+}
+
+.map-loc-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.map-loc-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.duty-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.closed-loop-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.clb-step {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--sunken);
+  font-size: 11.5px;
+  color: var(--ink-soft);
+  text-align: center;
+  font-weight: 600;
+}
+
+.clb-step.done {
+  border-color: rgba(22, 163, 74, 0.35);
+  background: rgba(22, 163, 74, 0.08);
+  color: #15803d;
+}
+
+.clb-step.current {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--primary);
+}
+
+.privacy-notice-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(190, 18, 60, 0.25);
+  background: rgba(190, 18, 60, 0.06);
+  color: #9f1239;
+  font-size: 12px;
+  margin-bottom: 10px;
+}
+
+@media (max-width: 760px) {
+  .closed-loop-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.record-typed-card {
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--sunken);
+  padding: 11px 13px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rtc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.rtc-diff-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.rtc-diff-grid > div {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.rtc-diff-grid span {
+  font-size: 11px;
+  color: var(--ink-soft);
+}
+
+.rtc-diff-grid strong {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.rtc-bldg-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.rtc-bldg-bar b {
+  color: var(--ink);
+}
+
+.rtc-changes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rtc-change-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr) auto minmax(0, 1.1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.rcr-field {
+  color: var(--ink-soft);
+  font-weight: 600;
+}
+
+.rcr-before {
+  color: var(--ink-muted);
+  text-decoration: line-through;
+  opacity: 0.78;
+}
+
+.rcr-arrow {
+  color: var(--ink-soft);
+  font-weight: 700;
+}
+
+.rcr-after {
+  color: #15803d;
+}
+
+.rtc-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  line-height: 1.5;
 }
 </style>

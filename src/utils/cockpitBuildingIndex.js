@@ -1,7 +1,7 @@
 import amapPolyData from './changheAmapPolygons.json'
 import realBuildingLabels from './changheRealBuildingLabels.json'
 import { CHANGHE_COMMUNITY_GEO } from './changheGeo'
-import { latLngToWorldXZ, CHANGHE_HQ_LATLNG } from './cityModelCache'
+import { latLngToWorldXZ, worldXZToLatLng, CHANGHE_HQ_LATLNG } from './cityModelCache'
 import { COMMUNITIES } from '../store/appStore'
 
 // 1 Three.js 单位 = 10 米；5 单位 = 50 米空间哈希桶
@@ -251,6 +251,7 @@ function createBuildingIndexBuilder() {
       floodNear = commObj.env.floodPts >= 2 && (hSeed % 100) < 18
     }
 
+    const [bLat, bLng] = worldXZToLatLng(cx, cz)
     const meta = {
       index: idx,
       pts,
@@ -258,6 +259,8 @@ function createBuildingIndexBuilder() {
       isInner: Boolean(isInner),
       cx,
       cz,
+      lat: bLat,
+      lng: bLng,
       minX,
       maxX,
       minZ,
@@ -836,43 +839,54 @@ export function buildBuildingDetail(bldg, store) {
   if (bldg.category === 'commercial') {
     const industries = ['智能制造', '数字经济', '现代服务', '商贸物流', '科技研发', '金融咨询']
     const count = Math.min(8, Math.max(4, Math.round(floorTotal / 2)))
+    const floorOvs = store?.buildingOverrides?.[bldg.index]?.floors || {}
     for (let i = 0; i < count; i++) {
       const fl = floorTotal - i * 2
       if (fl < 1) break
-      const isWarn = bldg.baseHazard && i === 1
+      const flLabel = `${fl}层`
+      const ov = floorOvs[flLabel] || null
+      const isWarn = ov ? (ov.safety && ov.safety !== '达标') : (bldg.baseHazard && i === 1)
       if (isWarn) hazardCount++
       const ind = industries[(seed + i) % industries.length]
       generatedFloors.push({
-        floor: `${fl}层`,
-        company: `${bldg.community.replace('社区', '')}${['智联', '华通', '鲁北', '天衢', '宏达', '盛泰'][(seed + i) % 6]}${ind}有限公司`,
-        industry: ind,
-        employees: 18 + ((seed + i * 13) % 65),
+        floor: flLabel,
+        company: ov?.company ?? `${bldg.community.replace('社区', '')}${['智联', '华通', '鲁北', '天衢', '宏达', '盛泰'][(seed + i) % 6]}${ind}有限公司`,
+        industry: ov?.industry ?? ind,
+        employees: ov?.employees != null ? Number(ov.employees) : (18 + ((seed + i * 13) % 65)),
         revenue: `${(0.6 + ((seed + i * 7) % 34) / 10).toFixed(1)} 亿元`,
-        safety: isWarn ? '待复查（配电间巡检提醒）' : '达标'
+        safety: ov?.safety ?? (isWarn ? '待复查（配电间巡检提醒）' : '达标'),
+        lastVerify: ov?.lastVerify || ''
       })
     }
   } else {
     const showFloors = Math.min(floorTotal, 8)
+    const roomOvs = store?.buildingOverrides?.[bldg.index]?.rooms || {}
     for (let i = 0; i < showFloors; i++) {
       const fl = floorTotal - i
       const rooms = ['01', '02'].map((rm, rIdx) => {
+        const roomNo = `${fl}${rm}`
+        const ov = roomOvs[roomNo] || null
         const rs = hashInt(bldg.index * 31 + fl * 7 + rIdx)
-        const status = rs % 10 === 9 ? '空置' : (rs % 5 === 1 ? '出租' : '自住')
-        const careTags = []
-        if (bldg.elderAloneCount > 0 && i === 1 && rIdx === 0) careTags.push('独居高龄')
-        else if (bldg.careTotal > 1 && i === 2 && rIdx === 1) careTags.push('退役优抚')
+        const status = ov?.status ?? (rs % 10 === 9 ? '空置' : (rs % 5 === 1 ? '出租' : '自住'))
+        const careTags = Array.isArray(ov?.careTags) ? [...ov.careTags] : []
+        if (!ov) {
+          if (bldg.elderAloneCount > 0 && i === 1 && rIdx === 0) careTags.push('独居高龄')
+          else if (bldg.careTotal > 1 && i === 2 && rIdx === 1) careTags.push('退役优抚')
+        }
         if (careTags.length) careCount++
-        const hazard = (bldg.baseHazard && i === 0 && rIdx === 0) ? '消防通道堆物待清理' : ''
+        const hazard = ov?.hazard !== undefined ? ov.hazard : ((bldg.baseHazard && i === 0 && rIdx === 0) ? '消防通道堆物待清理' : '')
         if (hazard) hazardCount++
-        const owner = surnames[rs % surnames.length] + givenNames[(rs >>> 4) % givenNames.length]
+        const owner = ov?.owner ?? (surnames[rs % surnames.length] + givenNames[(rs >>> 4) % givenNames.length])
         return {
-          room: `${fl}${rm}`,
+          room: roomNo,
           status,
-          peopleCount: status === '空置' ? 0 : (rs % 3) + 1,
+          peopleCount: ov?.peopleCount != null ? Number(ov.peopleCount) : (status === '空置' ? 0 : (rs % 3) + 1),
           owner,
+          tenant: ov?.tenant || '',
           phone: `13${5 + (rs % 4)}534${String(10000 + (rs % 89999)).slice(0, 5)}`,
           careTags,
-          hazard
+          hazard,
+          lastVerify: ov?.lastVerify || ''
         }
       })
       generatedFloors.push({ floor: fl, rooms })
@@ -901,6 +915,198 @@ export function buildBuildingDetail(bldg, store) {
     linkedEvents,
     openEvents,
     generatedFloors
+  }
+}
+
+/**
+ * 按社区读取三维地图上的真实建筑列表（供掌上网格直接读取并更新楼层/户室/企业/商铺）
+ */
+export function getCommunityBuildingsList(communityName, limit = 24) {
+  const index = getCockpitBuildingIndex()
+  const list = (index.buildings || []).filter(
+    (b) => b && b.isInner && (!communityName || communityName === '全街道' || b.community === communityName)
+  )
+  const score = (b) => (b.profileKey ? 10000 : 0) + (b.landmarkShort ? 2000 : 0) + (b.category === 'commercial' ? 400 : 0) + (b.floors || 0) * 10
+  const sorted = [...list].sort((a, b) => score(b) - score(a))
+  const seen = new Set()
+  const picked = []
+  for (const b of sorted) {
+    const labelKey = `${b.name}`
+    if (seen.has(labelKey)) continue
+    seen.add(labelKey)
+    picked.push(b)
+    if (picked.length >= limit) break
+  }
+  return picked
+}
+
+/**
+ * 将掌上网格对具体楼栋/楼层/户室/企业/商铺的修改，直接写回三维地图建筑档案与社区增量底数
+ */
+export function applyBuildingFloorRecordUpdate(store, bldg, detail, payload) {
+  if (!store || !bldg || !detail) return null
+  const comm = COMMUNITIES.find((c) => c.name === bldg.community)
+  const today = new Date().toISOString().slice(0, 10)
+  const changes = []
+  let unitLabel = ''
+
+  if (detail.mode === 'residential-full' && store.buildingProfiles?.residential?.rooms) {
+    const room = store.buildingProfiles.residential.rooms[payload.roomKey]
+    if (room) {
+      unitLabel = `${payload.roomKey} 室`
+      const prevStatus = room.status
+      const prevPop = Number(room.peopleCount || 0)
+      const prevTags = [...(room.careTags || [])]
+      const nextStatus = payload.status || prevStatus
+      const nextPop = nextStatus === '空置' ? 0 : Math.max(0, Number(payload.peopleCount) || 0)
+      const nextTags = Array.isArray(payload.careTags) ? [...payload.careTags] : prevTags
+
+      if (prevStatus !== nextStatus) changes.push({ field: '房屋状态', before: prevStatus, after: nextStatus })
+      if (prevPop !== nextPop) changes.push({ field: '居住人数', before: `${prevPop} 人`, after: `${nextPop} 人` })
+      if (payload.tenant !== undefined && payload.tenant !== (room.tenant || '')) {
+        changes.push({ field: '租户信息', before: room.tenant || '无', after: payload.tenant || '无' })
+      }
+      if (prevTags.join('、') !== nextTags.join('、')) {
+        changes.push({ field: '特殊人群标签', before: prevTags.join('、') || '无', after: nextTags.join('、') || '无' })
+      }
+
+      room.status = nextStatus
+      room.peopleCount = nextPop
+      if (payload.tenant !== undefined) room.tenant = payload.tenant
+      room.careTags = nextTags
+      room.lastVerify = today
+      if (Array.isArray(room.careLogs)) {
+        room.careLogs.unshift({
+          time: payload.time || today,
+          operator: `${payload.operator || '网格员'}（掌上网格）`,
+          action: changes.length ? `更新户室信息：${changes.map((c) => `${c.field}→${c.after}`).join('；')}` : '入户核验信息无变动',
+          reason: payload.note || '掌上网格入户动态核验'
+        })
+      }
+      if (comm) {
+        const diffPop = nextPop - prevPop
+        if (diffPop !== 0) comm.pop = Math.max(0, comm.pop + diffPop)
+        const diffCare = nextTags.length - prevTags.length
+        if (diffCare !== 0) comm.special.elderAlone = Math.max(0, (comm.special.elderAlone || 0) + diffCare)
+      }
+    }
+  } else if (detail.mode === 'residential-lite') {
+    const roomNo = String(payload.roomKey || '')
+    unitLabel = `${roomNo} 室`
+    const prevRoom = detail.generatedFloors.flatMap((f) => f.rooms).find((r) => r.room === roomNo)
+    const prevStatus = prevRoom?.status || '自住'
+    const prevPop = Number(prevRoom?.peopleCount || 0)
+    const prevTags = [...(prevRoom?.careTags || [])]
+    const nextStatus = payload.status || prevStatus
+    const nextPop = nextStatus === '空置' ? 0 : Math.max(0, Number(payload.peopleCount) || 0)
+    const nextTags = Array.isArray(payload.careTags) ? [...payload.careTags] : prevTags
+
+    if (prevStatus !== nextStatus) changes.push({ field: '房屋状态', before: prevStatus, after: nextStatus })
+    if (prevPop !== nextPop) changes.push({ field: '居住人数', before: `${prevPop} 人`, after: `${nextPop} 人` })
+    if (payload.tenant !== undefined && payload.tenant !== (prevRoom?.tenant || '')) {
+      changes.push({ field: '租户信息', before: prevRoom?.tenant || '无', after: payload.tenant || '无' })
+    }
+    if (prevTags.join('、') !== nextTags.join('、')) {
+      changes.push({ field: '特殊人群标签', before: prevTags.join('、') || '无', after: nextTags.join('、') || '无' })
+    }
+
+    if (!store.buildingOverrides) store.buildingOverrides = {}
+    if (!store.buildingOverrides[bldg.index]) store.buildingOverrides[bldg.index] = { rooms: {}, floors: {} }
+    if (!store.buildingOverrides[bldg.index].rooms) store.buildingOverrides[bldg.index].rooms = {}
+    store.buildingOverrides[bldg.index].rooms[roomNo] = {
+      ...(store.buildingOverrides[bldg.index].rooms[roomNo] || {}),
+      status: nextStatus,
+      peopleCount: nextPop,
+      tenant: payload.tenant || '',
+      careTags: nextTags,
+      lastVerify: today
+    }
+    if (comm) {
+      const diffPop = nextPop - prevPop
+      if (diffPop !== 0) comm.pop = Math.max(0, comm.pop + diffPop)
+    }
+  } else if (detail.mode === 'commercial-full' && store.buildingProfiles?.commercial?.floors) {
+    const flObj = store.buildingProfiles.commercial.floors.find((f) => f.floor === payload.floorLabel)
+    if (flObj) {
+      unitLabel = `${flObj.floor} · 商务办公层`
+      const prevComp = flObj.company
+      const prevEmp = Number(flObj.employees || 0)
+      const prevSafety = flObj.safety || '达标'
+      const nextComp = (payload.company || prevComp).trim()
+      const nextEmp = Math.max(0, Number(payload.employees) || 0)
+      const nextSafety = payload.safety || prevSafety
+
+      if (prevComp !== nextComp) changes.push({ field: '入驻企业', before: prevComp, after: nextComp })
+      if (prevEmp !== nextEmp) changes.push({ field: '员工人数', before: `${prevEmp} 人`, after: `${nextEmp} 人` })
+      if (prevSafety !== nextSafety) changes.push({ field: '安检状态', before: prevSafety, after: nextSafety })
+
+      flObj.company = nextComp
+      flObj.employees = nextEmp
+      flObj.safety = nextSafety
+      if (comm && prevComp !== nextComp) comm.biz.self = Math.max(0, comm.biz.self + (nextComp.includes('空置') ? -1 : 1))
+    }
+  } else if (detail.mode === 'commercial-lite') {
+    const flLabel = String(payload.floorLabel || '')
+    unitLabel = `${flLabel} · 商务办公层`
+    const prevFl = detail.generatedFloors.find((f) => f.floor === flLabel)
+    const prevComp = prevFl?.company || ''
+    const prevEmp = Number(prevFl?.employees || 0)
+    const prevSafety = prevFl?.safety || '达标'
+    const nextComp = (payload.company || prevComp).trim()
+    const nextEmp = Math.max(0, Number(payload.employees) || 0)
+    const nextSafety = payload.safety || prevSafety
+
+    if (prevComp !== nextComp) changes.push({ field: '入驻企业', before: prevComp, after: nextComp })
+    if (prevEmp !== nextEmp) changes.push({ field: '员工人数', before: `${prevEmp} 人`, after: `${nextEmp} 人` })
+    if (prevSafety !== nextSafety) changes.push({ field: '安检状态', before: prevSafety, after: nextSafety })
+
+    if (!store.buildingOverrides) store.buildingOverrides = {}
+    if (!store.buildingOverrides[bldg.index]) store.buildingOverrides[bldg.index] = { rooms: {}, floors: {} }
+    if (!store.buildingOverrides[bldg.index].floors) store.buildingOverrides[bldg.index].floors = {}
+    store.buildingOverrides[bldg.index].floors[flLabel] = {
+      ...(store.buildingOverrides[bldg.index].floors[flLabel] || {}),
+      company: nextComp,
+      employees: nextEmp,
+      safety: nextSafety,
+      lastVerify: today
+    }
+  } else if (detail.mode === 'district-full' && store.buildingProfiles?.district) {
+    const allShops = [
+      ...(store.buildingProfiles.district.northShops || []),
+      ...(store.buildingProfiles.district.southShops || [])
+    ]
+    const shop = allShops.find((s) => s.door === payload.shopDoor)
+    if (shop) {
+      unitLabel = `${shop.door} · 沿街商铺`
+      const prevName = shop.name
+      const prevStatus = shop.status || '正常在营'
+      const prevSafety = shop.safety || '达标'
+      const nextName = (payload.company || prevName).trim()
+      const nextStatus = payload.shopStatus || prevStatus
+      const nextSafety = payload.safety || prevSafety
+
+      if (prevName !== nextName) changes.push({ field: '商铺名称', before: prevName, after: nextName })
+      if (prevStatus !== nextStatus) changes.push({ field: '经营状态', before: prevStatus, after: nextStatus })
+      if (prevSafety !== nextSafety) changes.push({ field: '安全状态', before: prevSafety, after: nextSafety })
+
+      shop.name = nextName
+      shop.status = nextStatus
+      shop.safety = nextSafety
+    }
+  }
+
+  if (!changes.length) {
+    changes.push({ field: '核验结论', before: '待核验', after: '现场核实无变动（已刷新核验日期）' })
+  }
+
+  return {
+    subKind: 'building',
+    buildingIndex: bldg.index,
+    buildingName: detail.title,
+    unitLabel,
+    changeType: detail.mode.startsWith('residential') ? '人房与特殊人群更新' : detail.mode.startsWith('commercial') ? '楼宇企业信息更新' : '沿街商铺信息更新',
+    changes,
+    note: payload.note || '掌上网格现场核实并已同步写回地图楼栋档案。'
   }
 }
 

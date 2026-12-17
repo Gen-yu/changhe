@@ -17,7 +17,8 @@ import CockpitClock from '../components/CockpitClock.vue'
 import EvidencePhoto from '../components/EvidencePhoto.vue'
 import BuildingProfilePanel from '../components/BuildingProfilePanel.vue'
 import {
-  store, PRESETS, COMMUNITIES, CANONICAL_KEY_BUILDINGS, EVENT_CATEGORIES, OVERVIEW_STATUS_META,
+  store, PRESETS, COMMUNITIES, CANONICAL_KEY_BUILDINGS, GRID_DUTIES, SAFETY_HAZARD_SUBTYPES,
+  OVERVIEW_STATUS_META, getDutyMeta, isSafetyCategory, isGovernanceCategory,
   getCurrentRole, getEffectiveCommunity, getVisibleCommunities, getCommunityRealtimeStatus,
   applyPreset, runThemeViewTransition, showToast, addAuditLog, nowStr, consumeCockpitLoginHandoff
 } from '../store/appStore'
@@ -427,7 +428,7 @@ const CHAPTERS = [
   { id: 'safety', short: '安全生产', label: '安全生产 · 隐患销号', slice: 'safety', focus: [37.4540, 116.3530] }
 ]
 
-const PENDING_STAGES = ['待受理', '待补充', '待派单']
+const PENDING_STAGES = ['待受理']
 const isOverdue = (ev) => ev.stage !== '已办结' && Number(ev.elapsedHours) > Number(ev.deadlineHours)
 const fmtHours = (v) => (Number.isFinite(Number(v)) ? Number(v).toFixed(1) : '0.0')
 
@@ -606,12 +607,11 @@ const stats = computed(() => {
     ? (timedDone.reduce((a, e) => a + Number(e.elapsedHours), 0) / timedDone.length).toFixed(1)
     : '—'
 
-  // 事件四类分布
-  const catColors = ['var(--chart-1)', 'var(--chart-3)', 'var(--chart-5)', 'var(--chart-2)']
-  const categoryStats = EVENT_CATEGORIES.map((cat, idx) => {
-    const count = events.filter((e) => e.category === cat).length
+  // 网格员 6 项基本职责分布（点击即可过滤下方事件流与地图落点）
+  const categoryStats = GRID_DUTIES.map((duty) => {
+    const count = events.filter((e) => e.category === duty.name).length
     const pct = events.length ? Math.round((count / events.length) * 100) : 0
-    return { name: cat, count, pct, color: catColors[idx % catColors.length] }
+    return { name: duty.name, short: duty.short, count, pct, color: duty.color }
   })
 
   // 排行洞察（随五章变化）
@@ -761,12 +761,24 @@ const trendChart = computed(() => {
   return { pts, intakePath, closedPath, intakeArea, closedArea, width: W, height: H }
 })
 
-// 优先展示未办结事项，其次展示近期已闭环事项；支持四类构成条点选过滤
-const filteredStreamEvents = computed(() => {
-  let list = [...stats.value.events]
+// 地图落点随当前板块自动聚焦（社会治理聚焦矛盾/治安/重点人员/普法；安全生产聚焦四类公共安全隐患；支持点选职责过滤）
+const chapterMapEvents = computed(() => {
+  let list = scopedEvents.value
   if (activeCategoryFilter.value) {
-    list = list.filter((e) => e.category === activeCategoryFilter.value)
+    return list.filter((e) => e.category === activeCategoryFilter.value)
   }
+  if (activeChapter.value === 4) {
+    return list.filter((e) => isSafetyCategory(e.category))
+  }
+  if (activeChapter.value === 3) {
+    return list.filter((e) => isGovernanceCategory(e.category) || e.source === '12345热线')
+  }
+  return list
+})
+
+// 优先展示未办结事项，其次展示近期已闭环事项；支持 6 项基本职责条点选过滤
+const filteredStreamEvents = computed(() => {
+  let list = [...chapterMapEvents.value]
   list.sort((a, b) => {
     const aOpen = a.stage === '已办结' ? 1 : 0
     const bOpen = b.stage === '已办结' ? 1 : 0
@@ -895,26 +907,43 @@ const moduleData = computed(() => {
   const covVal = Number(s.avgCoverage) || 96.5
   const safetyGaugeDash = (Math.min(100, covVal) / 100) * GAUGE_ARC * f
   const partyGaugeDash = 0.986 * GAUGE_ARC * f
-  const hazardTypes = [
-    { name: '消防疏散通道', count: Math.round(s.hazards * 0.31), pct: 31, color: 'var(--ck-danger)' },
-    { name: '九小燃气报警', count: Math.round(s.hazards * 0.27), pct: 27, color: 'var(--ck-warn)' },
-    { name: '飞线与充电棚', count: Math.round(s.hazards * 0.20), pct: 20, color: 'var(--chart-4)' },
-    { name: '商贸农贸市场', count: Math.round(s.hazards * 0.13), pct: 13, color: 'var(--chart-2)' },
-    { name: '工地扬尘防护', count: Math.max(1, s.hazards - Math.round(s.hazards * 0.91)), pct: 9, color: 'var(--chart-5)' }
-  ]
-  const rawWatch = SAFETY_WATCH_SITES.filter((w) => scope.value === '全街道' || w.community === scope.value)
+  const liveSafetyEvents = s.events.filter((e) => isSafetyCategory(e.category))
+  const hzWeights = [0.36, 0.24, 0.22, 0.18]
+  const rawHzCounts = SAFETY_HAZARD_SUBTYPES.map((hz, i) => {
+    const liveCnt = liveSafetyEvents.filter((e) => e.subType === hz.name).length
+    const baseCnt = Math.round(s.hazards * hzWeights[i])
+    return { hz, count: Math.max(liveCnt, baseCnt + liveCnt) }
+  })
+  const rawHzSum = Math.max(1, rawHzCounts.reduce((a, x) => a + x.count, 0))
+  const hazardTypes = rawHzCounts.map(({ hz, count }) => ({
+    name: hz.name,
+    short: hz.short,
+    count,
+    pct: Math.round((count / rawHzSum) * 100),
+    color: hz.color
+  }))
+  const liveWatchPlaces = (store.safetyWatchPlaces || [])
+    .filter((w) => scope.value === '全街道' || w.community === scope.value)
+    .map((w) => ({
+      name: w.name,
+      community: w.community,
+      tag: w.category || w.hazardType || '公共安全',
+      status: w.risk === '待整改' ? '整改督办' : '排查达标',
+      tone: w.risk === '待整改' ? 'bad' : 'ok',
+      note: w.detail
+    }))
   const lockedCommObj = scope.value !== '全街道' ? list[0] : null
-  const watchSites = rawWatch.length >= 3
-    ? rawWatch
+  const watchSites = liveWatchPlaces.length >= 3
+    ? liveWatchPlaces.slice(0, 5)
     : lockedCommObj
       ? [
-          ...rawWatch,
-          { name: `${shortName(lockedCommObj.name)}九小场所餐饮连片区`, community: lockedCommObj.name, tag: '燃气报警', status: lockedCommObj.safety.hazards > lockedCommObj.safety.fixed ? '限期复检' : '巡查达标', tone: lockedCommObj.safety.hazards > lockedCommObj.safety.fixed ? 'warn' : 'ok', note: `纳管九小场所 ${lockedCommObj.safety.nineSmall} 家 · 排查覆盖 ${lockedCommObj.safety.coverage}%` },
-          { name: `${shortName(lockedCommObj.name)}高层住宅与充电棚区`, community: lockedCommObj.name, tag: '消防通道', status: '运行平稳', tone: 'ok', note: `实有楼栋 ${lockedCommObj.housing.buildings} 栋 · 烟感温感与通道巡检正常` },
-          { name: `${shortName(lockedCommObj.name)}重点监管企业及商贸点`, community: lockedCommObj.name, tag: '重点监管', status: lockedCommObj.health === 'bad' ? '街道督办' : '常态盯防', tone: lockedCommObj.health === 'bad' ? 'bad' : 'ok', note: `重点监管对象 ${lockedCommObj.safety.keyObj} 处 · 企业 ${lockedCommObj.safety.regEnt} 家` }
+          ...liveWatchPlaces,
+          { name: `${shortName(lockedCommObj.name)}高层消防与电动车充电区`, community: lockedCommObj.name, tag: '消防安全', status: lockedCommObj.safety.hazards > lockedCommObj.safety.fixed ? '限期复检' : '巡查达标', tone: lockedCommObj.safety.hazards > lockedCommObj.safety.fixed ? 'warn' : 'ok', note: `实有楼栋 ${lockedCommObj.housing.buildings} 栋 · 通道与飞线充电巡检` },
+          { name: `${shortName(lockedCommObj.name)}沿街餐饮与市场经营区`, community: lockedCommObj.name, tag: '市场安全', status: '常态盯防', tone: 'ok', note: `纳管九小场所 ${lockedCommObj.safety.nineSmall} 家 · 排查覆盖 ${lockedCommObj.safety.coverage}%` },
+          { name: `${shortName(lockedCommObj.name)}重点路口与老旧围墙片区`, community: lockedCommObj.name, tag: '交通/人身', status: lockedCommObj.health === 'bad' ? '街道督办' : '运行平稳', tone: lockedCommObj.health === 'bad' ? 'bad' : 'ok', note: `重点监管对象 ${lockedCommObj.safety.keyObj} 处 · 交通与围栏常态巡查` }
         ].slice(0, 4)
       : SAFETY_WATCH_SITES.slice(0, 4)
-  const safetyEvents = s.events.filter((e) => e.category === '安全生产').slice(0, 3)
+  const safetyEvents = liveSafetyEvents.slice(0, 3)
 
   return {
     party: { pDirectPct, pBizPct, pRetirePct, partyArcs, partyGaugeDash, partyHonors, partyRecent },
@@ -1730,6 +1759,8 @@ function toggleCommunityLock(name) {
 // ── 三维楼栋一楼一档 / 实体点位 / 300 米联动圈计算（异步按需载入空间索引模块，零首屏阻塞） ──
 const selectedBuildingDetail = computed(() => {
   void store.events.length
+  void store.buildingOverrides
+  void store.buildingProfiles
   void aidTick.value
   const mod = bldgIdxMod.value
   if (!mod || selectedBuildingIndex.value < 0) return null
@@ -1742,6 +1773,10 @@ const selectedBuildingDetail = computed(() => {
 const selectedEventBuilding = computed(() => {
   const mod = bldgIdxMod.value
   if (!mod || !selectedEvent.value) return null
+  if (typeof selectedEvent.value.buildingIndex === 'number') {
+    const direct = mod.getCockpitBuildingIndex().buildings[selectedEvent.value.buildingIndex]
+    if (direct) return direct
+  }
   const { eventToBldg } = mod.buildEventBuildingMap(store.events)
   return eventToBldg.get(selectedEvent.value.id) || null
 })
@@ -1885,12 +1920,13 @@ function handleDispatchStaff({ staff, building }) {
   // 优先分派当前选中的事件或该楼待受理/待派单事件
   let targetEv = selectedEvent.value
   if (!targetEv && building?.openEvents?.length) {
-    targetEv = building.openEvents.find((e) => ['待受理', '待补充', '待派单'].includes(e.stage)) || building.openEvents[0]
+    targetEv = building.openEvents.find((e) => e.stage === '待受理') || building.openEvents[0]
   }
   if (targetEv) {
     targetEv.owner = `${staff.name}（${staff.community}${staff.grid}）`
-    if (['待受理', '待补充', '待派单'].includes(targetEv.stage)) {
+    if (targetEv.stage === '待受理') {
       targetEv.stage = '处置中'
+      targetEv.returned = false
     }
     targetEv.history.push({
       node: '驾驶舱就近三维派单',
@@ -1909,9 +1945,9 @@ function handleDispatchStaff({ staff, building }) {
   const commObj = COMMUNITIES.find((c) => c.name === (building?.community || staff.community)) || COMMUNITIES[0]
   const newEv = {
     id: `ev-ck-${Date.now()}`,
-    title: building ? `${building.title}现场专项巡查核验` : `${staff.community}${staff.grid}就近应急巡查任务`,
-    category: '安全生产',
-    subType: '高层楼道消防通道占用',
+    title: building ? `${building.title}现场公共安全隐患核查` : `${staff.community}${staff.grid}就近应急巡查任务`,
+    category: '公共安全隐患排查',
+    subType: '消防安全隐患',
     community: building?.community || staff.community,
     grid: building?.bldg?.gridName || staff.grid,
     address: building ? `${building.community} · ${building.title}` : `${staff.community} · ${staff.grid}`,
@@ -1963,8 +1999,8 @@ function handleCreateInspection(payload) {
   const newEv = {
     id: `ev-bldg-${Date.now()}`,
     title: payload.title,
-    category: payload.category || '安全生产',
-    subType: payload.category === '生态环保' ? '河湖漂浮物与易涝口淤堵' : '高层楼道消防通道占用',
+    category: payload.category || '公共安全隐患排查',
+    subType: getDutyMeta(payload.category || '公共安全隐患排查').subTypes?.[0] || '消防安全隐患',
     community: payload.community,
     grid: payload.grid || '第一网格',
     address: payload.address,
@@ -2540,7 +2576,7 @@ onBeforeUnmount(() => {
           :hovered-community="hoveredComm"
           :slice="activeSlice"
           :chapter-index="activeChapter"
-          :events="scopedEvents"
+          :events="chapterMapEvents"
           :narrow-panel-open="narrowPanel !== 'map'"
           :cockpit-view-mode="viewMode"
           :selected-building-index="selectedBuildingIndex"
@@ -2590,7 +2626,7 @@ onBeforeUnmount(() => {
           :selected-community="scope"
           :hovered-community="hoveredComm"
           :slice="activeSlice"
-          :events="scopedEvents"
+          :events="chapterMapEvents"
           :focus-coord="focusCoord"
           :live-staff="scopedLiveStaff"
           :staff-layer-active="staffLayerActive"
@@ -3246,91 +3282,116 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </div>
-          <section class="ck-block ck-tight-block ck-ev-card">
-            <strong class="ck-ev-title">{{ selectedEvent.title }}</strong>
-            <span class="ck-ev-meta">
-              {{ selectedEvent.address || selectedEvent.community }}
-              <template v-if="selectedEvent.hotlineNo"> · {{ selectedEvent.hotlineNo }}</template>
-            </span>
-            <div class="ck-ev-facts num">
-              <span>{{ selectedEvent.source === '12345热线' ? '12345热线' : (selectedEvent.handleMode || selectedEvent.category) }}</span>
-              <span>责任人 {{ selectedEvent.owner || '待派单' }}</span>
-              <span :class="{ 'is-bad': isOverdue(selectedEvent) }">已耗 {{ fmtHours(selectedEvent.elapsedHours) }}/{{ selectedEvent.deadlineHours }} 小时</span>
-            </div>
-            <span v-if="selectedEvent.ccLeaders?.length" class="ck-ev-meta" style="color: var(--ck-brand)">
-              抄送知晓：{{ selectedEvent.ccLeaders.map((l) => l.split('（')[0]).join('、') }}
-            </span>
-            <p class="ck-ev-desc">{{ selectedEvent.description }}</p>
-            <EvidencePhoto
-              :src="selectedEvent.beforePhoto"
-              :title="selectedEvent.title"
-              tone="before"
-              :location="selectedEvent.address || selectedEvent.community"
-              :time="selectedEvent.createdAt"
-              :person="`网格员 ${selectedEvent.reporter}`"
-              :compact="true"
-              class="ck-ev-photo"
-            />
-            <EvidencePhoto
-              v-if="selectedEvent.afterPhoto"
-              :src="selectedEvent.afterPhoto"
-              :title="`${selectedEvent.title} · 整改验收`"
-              tone="after"
-              :location="selectedEvent.address || selectedEvent.community"
-              :time="selectedEvent.history[selectedEvent.history.length - 1]?.time || selectedEvent.createdAt"
-              :person="selectedEvent.owner || '街道处置组'"
-              :compact="true"
-              class="ck-ev-photo"
-            />
-            <div v-if="emergencyInfo?.nearbyStaff?.[0]" class="ck-emg-mini">
-              <div>
-                <strong>{{ emergencyInfo.nearbyStaff[0].distMeters <= 300 ? '300 米内最近网格员' : '最近在岗网格员' }} · {{ emergencyInfo.nearbyStaff[0].name }}</strong>
-                <span class="num">距 {{ emergencyInfo.nearbyStaff[0].distMeters }} 米 · 周边独居楼 {{ emergencyInfo.careBuildingsTotal }} 栋</span>
+          <div class="ck-ev-scroll-body">
+            <section class="ck-block ck-tight-block ck-ev-card">
+              <strong class="ck-ev-title">{{ selectedEvent.title }}</strong>
+              <span class="ck-ev-meta">
+                {{ selectedEvent.address || selectedEvent.community }}
+                <template v-if="selectedEvent.hotlineNo"> · {{ selectedEvent.hotlineNo }}</template>
+              </span>
+              <div class="ck-ev-facts num">
+                <span>{{ selectedEvent.source === '12345热线' ? '12345热线' : (selectedEvent.handleMode || selectedEvent.category) }}</span>
+                <span>责任人 {{ selectedEvent.owner || '待派单' }}</span>
+                <span :class="{ 'is-bad': isOverdue(selectedEvent) }">已耗 {{ fmtHours(selectedEvent.elapsedHours) }}/{{ selectedEvent.deadlineHours }} 小时</span>
               </div>
-              <button
-                type="button"
-                class="ck-mini-link ck-inline-icon"
-                @click="handleDispatchStaff({ staff: emergencyInfo.nearbyStaff[0] })"
-              >
-                <Send :size="11" /> 派单
-              </button>
-            </div>
-            <div class="ck-ev-actions">
-              <button
-                v-if="selectedEventBuilding"
-                type="button"
-                class="ck-btn"
-                @click="handleSelectBuilding(selectedEventBuilding)"
-              >
-                <Building2 :size="12" /> 查事发楼
-              </button>
-              <button type="button" class="ck-btn" :disabled="selectedEvent.reminded || selectedEvent.stage === '已办结'" @click="remindEvent(selectedEvent)">
-                <Bell :size="12" /> {{ selectedEvent.reminded ? '已督办' : '督办' }}
-              </button>
-              <button type="button" class="ck-btn primary" @click="safePush({ path: '/grid', query: { tab: 'triage', eventId: selectedEvent.id } }, '网格事件办理中心')">
-                研判台 <ChevronRight :size="12" />
-              </button>
-            </div>
-          </section>
-          <section v-if="selectedTimeline.length" class="ck-block ck-tight-block ck-fill-block">
-            <div class="ck-block-head">
-              <span class="ck-block-label">处置进程</span>
-              <span class="ck-block-note num">共 {{ selectedTimeline.length }} 个节点</span>
-            </div>
-            <ol ref="timelineEl" class="ck-timeline ck-fit-list">
-              <li
-                v-for="(h, hIdx) in selectedTimeline"
-                :key="hIdx + h.time"
-                :class="{ 'is-latest': hIdx === 0, 'is-clipped': hIdx >= timelineFit }"
-              >
-                <div class="ck-tl-head">
-                  <strong>{{ h.node }}</strong>
-                  <span class="num">{{ String(h.time).slice(5, 16) }}</span>
+              <span v-if="selectedEvent.ccLeaders?.length" class="ck-ev-meta" style="color: var(--ck-brand)">
+                抄送知晓：{{ selectedEvent.ccLeaders.map((l) => l.split('（')[0]).join('、') }}
+              </span>
+              <p class="ck-ev-desc">{{ selectedEvent.description }}</p>
+              <div v-if="selectedEvent.recordType === 'data_update' && selectedEvent.extraData" class="ck-ev-typed-box">
+                <template v-if="selectedEvent.extraData.subKind === 'vehicle'">
+                  <strong>重点车辆{{ selectedEvent.extraData.opType }}：{{ selectedEvent.extraData.plate }}</strong>
+                  <span>{{ selectedEvent.extraData.vehicleType }} · {{ selectedEvent.extraData.location }}</span>
+                </template>
+                <template v-else-if="selectedEvent.extraData.changes?.length">
+                  <strong>楼栋档案更新：{{ selectedEvent.extraData.buildingName }} · {{ selectedEvent.extraData.unitLabel }}</strong>
+                  <span>{{ selectedEvent.extraData.changes.map((c) => `${c.field}：${c.before} → ${c.after}`).join('；') }}</span>
+                </template>
+                <template v-else>
+                  <strong>台账变更：{{ selectedEvent.extraData.fieldLabel }}</strong>
+                  <span class="num">{{ selectedEvent.extraData.beforeVal?.toLocaleString?.() }} → <b>{{ selectedEvent.extraData.afterVal?.toLocaleString?.() }} {{ selectedEvent.extraData.unit }}</b></span>
+                </template>
+              </div>
+              <div v-else-if="selectedEvent.recordType === 'promo' && selectedEvent.extraData" class="ck-ev-typed-box">
+                <strong>{{ selectedEvent.extraData.format || '法治宣传' }} · {{ selectedEvent.extraData.theme }}</strong>
+                <span class="num">覆盖 {{ selectedEvent.extraData.audienceCount }} 人次 · 发放资料 {{ selectedEvent.extraData.materialCount }} 份</span>
+              </div>
+              <div v-else-if="selectedEvent.recordType === 'patrol_clue' && selectedEvent.extraData" class="ck-ev-typed-box">
+                <strong>{{ selectedEvent.extraData.targetLabel }}</strong>
+                <span>{{ selectedEvent.extraData.riskStatus }}</span>
+              </div>
+              <EvidencePhoto
+                v-if="selectedEvent.beforePhoto"
+                :src="selectedEvent.beforePhoto"
+                :title="selectedEvent.title"
+                :tone="selectedEvent.recordType === 'promo' ? 'edu' : selectedEvent.recordType === 'patrol_clue' ? 'visit' : selectedEvent.recordType === 'data_update' ? 'neutral' : 'before'"
+                :location="selectedEvent.address || selectedEvent.community"
+                :time="selectedEvent.createdAt"
+                :person="`网格员 ${selectedEvent.reporter}`"
+                :compact="true"
+                class="ck-ev-photo"
+              />
+              <EvidencePhoto
+                v-if="selectedEvent.afterPhoto"
+                :src="selectedEvent.afterPhoto"
+                :title="`${selectedEvent.title} · 整改验收`"
+                tone="after"
+                :location="selectedEvent.address || selectedEvent.community"
+                :time="selectedEvent.history[selectedEvent.history.length - 1]?.time || selectedEvent.createdAt"
+                :person="selectedEvent.owner || '街道处置组'"
+                :compact="true"
+                class="ck-ev-photo"
+              />
+              <div v-if="emergencyInfo?.nearbyStaff?.[0]" class="ck-emg-mini">
+                <div>
+                  <strong>{{ emergencyInfo.nearbyStaff[0].distMeters <= 300 ? '300 米内最近网格员' : '最近在岗网格员' }} · {{ emergencyInfo.nearbyStaff[0].name }}</strong>
+                  <span class="num">距 {{ emergencyInfo.nearbyStaff[0].distMeters }} 米 · 周边独居楼 {{ emergencyInfo.careBuildingsTotal }} 栋</span>
                 </div>
-                <p>{{ h.detail }}</p>
-              </li>
-            </ol>
-          </section>
+                <button
+                  type="button"
+                  class="ck-mini-link ck-inline-icon"
+                  @click="handleDispatchStaff({ staff: emergencyInfo.nearbyStaff[0] })"
+                >
+                  <Send :size="11" /> 派单
+                </button>
+              </div>
+              <div class="ck-ev-actions">
+                <button
+                  v-if="selectedEventBuilding"
+                  type="button"
+                  class="ck-btn"
+                  @click="handleSelectBuilding(selectedEventBuilding)"
+                >
+                  <Building2 :size="12" /> 查事发楼
+                </button>
+                <button type="button" class="ck-btn" :disabled="selectedEvent.reminded || selectedEvent.stage === '已办结'" @click="remindEvent(selectedEvent)">
+                  <Bell :size="12" /> {{ selectedEvent.reminded ? '已督办' : '督办' }}
+                </button>
+                <button type="button" class="ck-btn primary" @click="safePush({ path: '/grid', query: { tab: 'triage', eventId: selectedEvent.id } }, '网格事件办理中心')">
+                  研判台 <ChevronRight :size="12" />
+                </button>
+              </div>
+            </section>
+            <section v-if="selectedTimeline.length" class="ck-block ck-tight-block ck-ev-timeline-sec">
+              <div class="ck-block-head">
+                <span class="ck-block-label">处置进程</span>
+                <span class="ck-block-note num">共 {{ selectedTimeline.length }} 个节点</span>
+              </div>
+              <ol ref="timelineEl" class="ck-timeline">
+                <li
+                  v-for="(h, hIdx) in selectedTimeline"
+                  :key="hIdx + h.time"
+                  :class="{ 'is-latest': hIdx === 0 }"
+                >
+                  <div class="ck-tl-head">
+                    <strong>{{ h.node }}</strong>
+                    <span class="num">{{ String(h.time).slice(5, 16) }}</span>
+                  </div>
+                  <p>{{ h.detail }}</p>
+                </li>
+              </ol>
+            </section>
+          </div>
         </template>
 
         <template v-else>
@@ -3547,7 +3608,7 @@ onBeforeUnmount(() => {
 
                 <section class="ck-block ck-tight-block">
                   <div class="ck-block-head">
-                    <span class="ck-block-label">五类安全隐患构成</span>
+                    <span class="ck-block-label">四类公共安全隐患构成</span>
                     <button type="button" class="ck-mini-link" @click="openDrill('hazards')">隐患台账 ›</button>
                   </div>
                   <div class="ck-cat-list" style="gap: 4px">
@@ -3662,16 +3723,16 @@ onBeforeUnmount(() => {
                   </div>
                 </section>
 
-                <!-- 社会治理专属：事件四类构成分布 -->
+                <!-- 社会治理专属：网格六类事件构成 -->
                 <section v-if="activeChapter === 3 || viewMode === 'dispatch'" class="ck-block ck-tight-block">
                   <div class="ck-block-head">
-                    <span class="ck-block-label">事件四类构成</span>
+                    <span class="ck-block-label">网格六类事件构成</span>
                     <button v-if="activeCategoryFilter" type="button" class="ck-mini-link" @click="activeCategoryFilter = ''">清除筛选</button>
                     <span v-else class="ck-block-note num">共 {{ stats.events.length }} 件</span>
                   </div>
                   <div class="ck-cat-list" style="gap: 4px">
                     <button v-for="cat in stats.categoryStats" :key="cat.name" type="button" class="ck-cat-row ck-cat-btn" :class="{ active: activeCategoryFilter === cat.name }" :style="{ '--cat-tone': cat.color }" @click="toggleCategoryFilter(cat.name)">
-                      <span class="ck-cat-name"><i :style="{ background: cat.color }"></i>{{ cat.name }}</span>
+                      <span class="ck-cat-name"><i :style="{ background: cat.color }"></i>{{ cat.short }}</span>
                       <span class="ck-cat-track"><i :style="{ width: (cat.count ? Math.max(cat.pct, 8) : 0) + '%', background: cat.color }"></i></span>
                       <b class="num" :style="cat.count ? { color: cat.color } : null">{{ cat.count }}件</b>
                     </button>
@@ -5285,12 +5346,34 @@ button.ck-mini-stat:hover {
   align-items: center;
   gap: 6px;
 }
-.ck-ev-card {
+.ck-ev-scroll-body {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   scrollbar-width: none;
+  -ms-overflow-style: none;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 4px;
 }
-.ck-ev-card::-webkit-scrollbar {
+.ck-ev-scroll-body::-webkit-scrollbar {
   display: none;
+  width: 0;
+  height: 0;
+}
+.ck-ev-card {
+  flex: 0 0 auto;
+  overflow: visible;
+}
+.ck-ev-card > * {
+  flex-shrink: 0;
+}
+.ck-ev-timeline-sec {
+  flex: 0 0 auto;
+  overflow: visible;
 }
 .ck-ev-title {
   font-size: 13.5px;
@@ -5300,6 +5383,7 @@ button.ck-mini-stat:hover {
 .ck-ev-meta {
   font-size: 11.5px;
   color: var(--ck-muted);
+  word-break: break-word;
 }
 .ck-ev-facts {
   display: flex;
@@ -5312,7 +5396,8 @@ button.ck-mini-stat:hover {
   background: rgba(128, 148, 170, 0.1);
   font-size: 10.5px;
   color: var(--ck-muted);
-  white-space: nowrap;
+  line-height: 1.45;
+  word-break: break-word;
 }
 .ck-ev-facts span.is-bad {
   color: var(--ck-danger);
@@ -5322,8 +5407,29 @@ button.ck-mini-stat:hover {
   font-size: 11.5px;
   color: var(--ck-muted);
   line-height: 1.55;
+  margin: 0;
+}
+.ck-ev-typed-box {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--ck-border);
+  background: rgba(128, 148, 170, 0.08);
+  font-size: 11.5px;
+  color: var(--ck-muted);
+}
+.ck-ev-typed-box strong {
+  color: var(--ck-ink);
+  font-size: 12px;
+}
+.ck-ev-typed-box b {
+  color: var(--ck-ok);
 }
 .ck-ev-photo {
+  flex-shrink: 0;
+  width: 100%;
   border-radius: var(--r-sm);
   border: 1px solid var(--ck-border);
 }

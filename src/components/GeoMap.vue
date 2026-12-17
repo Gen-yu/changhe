@@ -2,7 +2,7 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { COMMUNITIES, store, OVERVIEW_STATUS_META, getCommunityRealtimeStatus } from '../store/appStore'
+import { COMMUNITIES, store, OVERVIEW_STATUS_META, getCommunityRealtimeStatus, getDutyMeta } from '../store/appStore'
 import {
   CHANGHE_OUTER_BOUNDARY,
   CHANGHE_PARKS,
@@ -34,11 +34,15 @@ const props = defineProps({
   staffCommunityCounts: { type: Object, default: null },
   staffStatusFocus: { type: String, default: 'all' },
   selectedStaffId: { type: String, default: '' },
+  highlightedEventId: { type: String, default: '' },
   theaterMode: { type: Boolean, default: false },
   hasRightPanel: { type: Boolean, default: false }
 })
 
-const emit = defineEmits(['select-community', 'select-event', 'select-point', 'select-staff', 'select-staff-community', 'box-selected', 'update:baseMode'])
+const emit = defineEmits([
+  'select-community', 'select-event', 'select-point', 'select-staff', 'select-staff-community',
+  'box-selected', 'update:baseMode', 'hover-event', 'hover-community'
+])
 
 const mapEl = ref(null)
 const internalBase = ref(props.baseMode === 'vector' ? 'gov' : props.baseMode)
@@ -69,6 +73,26 @@ let dragStartLatLng = null
 let resizeObserver = null
 let communityLabelItems = []
 const polyLayerMap = new Map()
+const eventMarkerMap = new Map()
+
+function escHtml(v) {
+  return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+function updateEventHighlight(newId, oldId) {
+  if (oldId && eventMarkerMap.has(oldId)) {
+    const prev = eventMarkerMap.get(oldId)
+    prev.marker.setZIndexOffset(prev.isOpen ? 420 : 80)
+    prev.marker.getElement()?.classList.remove('is-ev-hl')
+    prev.marker.closeTooltip()
+  }
+  if (newId && eventMarkerMap.has(newId)) {
+    const cur = eventMarkerMap.get(newId)
+    cur.marker.setZIndexOffset(920)
+    cur.marker.getElement()?.classList.add('is-ev-hl')
+    cur.marker.openTooltip()
+  }
+}
 
 const HQ_COORD = [37.44875, 116.36286]
 
@@ -653,6 +677,7 @@ function renderDataLayers(shouldFitView = true) {
   polyGroup.clearLayers()
   dataGroup.clearLayers()
   polyLayerMap.clear()
+  eventMarkerMap.clear()
   communityLabelItems = []
 
   const isDark = effectiveDark.value
@@ -669,7 +694,7 @@ function renderDataLayers(shouldFitView = true) {
       const style = computeCommunityStyle(c, isTarget, false)
       L.polygon(c.polygon, style).addTo(polyGroup)
     })
-    const col = ev.stage === '已办结' ? '#16a34a' : (ev.stage === '待受理' || ev.stage === '待补充') ? '#dc2626' : '#d97706'
+    const col = ev.stage === '已办结' ? '#16a34a' : (ev.stage === '待受理' || ev.returned) ? '#dc2626' : '#d97706'
     L.circle([ev.lat, ev.lng], { radius: 130, color: col, fillColor: col, fillOpacity: 0.14, weight: 1.5, dashArray: '4 4', interactive: false }).addTo(dataGroup)
     L.marker([ev.lat, ev.lng], {
       zIndexOffset: 600,
@@ -707,11 +732,22 @@ function renderDataLayers(shouldFitView = true) {
       if (props.selectedCommunity !== c.name) {
         poly.setStyle(computeCommunityStyle(c, false, true))
       }
+      emit('hover-community', c.name)
     })
     poly.on('mouseout', () => {
       const stillHover = props.hoveredCommunity === c.name
       poly.setStyle(computeCommunityStyle(c, props.selectedCommunity === c.name, stillHover))
+      emit('hover-community', '')
     })
+    if (props.mode === 'grid') {
+      const commEvents = (props.events || []).filter((e) => e.community === c.name)
+      const commOpen = commEvents.filter((e) => e.stage !== '已办结').length
+      const commPending = commEvents.filter((e) => e.stage === '待受理').length
+      poly.bindTooltip(
+        `<div class="geo-ct-card"><strong>${escHtml(c.name)}</strong><span>命中 <b>${commEvents.length}</b> 件 · 在办 <b>${commOpen}</b>${commPending ? ` · 待受理 <em class="is-red">${commPending}</em>` : ''}</span><small>点击锁定社区 · 拖拽矩形框选多社区</small></div>`,
+        { sticky: true, direction: 'top', offset: [0, -10], opacity: 1, className: 'geo-comm-tooltip' }
+      )
+    }
     polyLayerMap.set(c.name, { poly, community: c })
     boundsList.push(poly)
   })
@@ -850,7 +886,8 @@ function renderDataLayers(shouldFitView = true) {
       })
     } else {
       props.events.forEach((ev) => {
-        const col = ev.stage === '已办结' ? '#238a5c' : (ev.stage === '待受理' || ev.stage === '待补充' ? '#dc3e24' : '#d68414')
+        const col = ev.stage === '已办结' ? '#238a5c' : (ev.stage === '待受理' || ev.returned ? '#dc3e24' : '#d68414')
+        const duty = getDutyMeta(ev.category)
         if (ev.stage !== '已办结') {
           const arcPts = buildQuadraticArc(HQ_COORD, [ev.lat, ev.lng])
           const arcCol = isVermilion
@@ -860,18 +897,46 @@ function renderDataLayers(shouldFitView = true) {
           L.polyline(arcPts, { color: arcCol, weight: 1.5, opacity: 0.85, dashArray: '5 7', className: 'flow-arc', interactive: false }).addTo(dataGroup)
         }
         const isOpen = ev.stage !== '已办结'
+        const isHl = props.highlightedEventId && props.highlightedEventId === ev.id
+        const stageText = ev.handleMode === '自办闭环' ? '自办闭环' : ev.returned ? '待补材料' : ev.stage
         const html = isOpen
-          ? `<div class="geo-pulse-dot" style="--dot-color:${col}" title="${ev.title}"><span class="ring"></span><span class="core"></span></div>`
-          : `<div class="geo-done-dot" style="--dot-color:${col}" title="${ev.title}"></div>`
-        L.marker([ev.lat, ev.lng], {
-          zIndexOffset: isOpen ? 420 : 80,
+          ? `<div class="geo-pulse-dot" style="--dot-color:${col}"><span class="ring"></span><span class="core"></span></div>`
+          : `<div class="geo-done-dot" style="--dot-color:${col}"></div>`
+        const marker = L.marker([ev.lat, ev.lng], {
+          zIndexOffset: isHl ? 920 : isOpen ? 420 : 80,
           icon: L.divIcon({
-            className: '',
+            className: isHl ? 'is-ev-hl' : '',
             html,
             iconSize: isOpen ? [16, 16] : [10, 10],
             iconAnchor: isOpen ? [8, 8] : [5, 5]
           })
-        }).on('click', () => emit('select-event', ev)).addTo(dataGroup)
+        })
+          .bindTooltip(
+            `<div class="geo-et-card">
+              <div class="geo-et-top">
+                <span class="geo-et-stage" style="background:${col}">${escHtml(stageText)}</span>
+                <span class="geo-et-duty" style="border-color:${duty.color};color:${duty.color}">${escHtml(duty.short)}</span>
+                ${ev.source === '12345热线' ? '<span class="geo-et-src">12345</span>' : ''}
+              </div>
+              <strong class="geo-et-title">${escHtml(ev.title)}</strong>
+              <div class="geo-et-meta">${escHtml(ev.community)} · ${escHtml(ev.subType || ev.owner)} · ${escHtml(ev.elapsedHours)}/${escHtml(ev.deadlineHours)}h</div>
+              <div class="geo-et-foot">点击直达事件卷宗办理 ›</div>
+            </div>`,
+            { direction: 'top', offset: [0, -10], opacity: 1, className: 'geo-ev-tooltip' }
+          )
+          .on('mouseover', () => {
+            marker.setZIndexOffset(920)
+            emit('hover-event', ev)
+          })
+          .on('mouseout', () => {
+            if (props.highlightedEventId !== ev.id) {
+              marker.setZIndexOffset(isOpen ? 420 : 80)
+            }
+            emit('hover-event', null)
+          })
+          .on('click', () => emit('select-event', ev))
+          .addTo(dataGroup)
+        eventMarkerMap.set(ev.id, { marker, ev, isOpen })
       })
     }
   }
@@ -1141,6 +1206,13 @@ watch(
   () => props.hoveredCommunity,
   (newVal, oldVal) => {
     updateHoverStyles(newVal, oldVal)
+  }
+)
+
+watch(
+  () => props.highlightedEventId,
+  (newId, oldId) => {
+    updateEventHighlight(newId, oldId)
   }
 )
 
@@ -1978,5 +2050,118 @@ onBeforeUnmount(() => {
   border: 1px solid var(--primary);
   box-shadow: var(--e2);
   white-space: nowrap;
+}
+
+:deep(.leaflet-tooltip.geo-ev-tooltip),
+:deep(.leaflet-tooltip.geo-comm-tooltip) {
+  background: rgba(255, 253, 250, 0.98);
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  border-radius: 8px;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.18);
+  padding: 0;
+  color: #18181b;
+}
+
+:deep(.leaflet-tooltip-top.geo-ev-tooltip::before),
+:deep(.leaflet-tooltip-top.geo-comm-tooltip::before) {
+  border-top-color: rgba(255, 253, 250, 0.98);
+}
+
+:deep(.geo-et-card) {
+  width: 248px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  white-space: normal;
+  line-height: 1.4;
+}
+
+:deep(.geo-et-top) {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+:deep(.geo-et-stage) {
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+:deep(.geo-et-duty) {
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid currentColor;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.85);
+}
+
+:deep(.geo-et-src) {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #1d4ed8;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+:deep(.geo-et-title) {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #18181b;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+:deep(.geo-et-meta) {
+  font-size: 11px;
+  color: #52525b;
+}
+
+:deep(.geo-et-foot) {
+  font-size: 11px;
+  font-weight: 600;
+  color: #b81c28;
+  padding-top: 3px;
+  border-top: 1px dashed rgba(15, 23, 42, 0.1);
+}
+
+:deep(.geo-ct-card) {
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+:deep(.geo-ct-card strong) {
+  font-size: 12.5px;
+  color: #18181b;
+}
+
+:deep(.geo-ct-card em.is-red) {
+  font-style: normal;
+  color: #dc2626;
+  font-weight: 700;
+}
+
+:deep(.geo-ct-card small) {
+  font-size: 10.5px;
+  color: #71717a;
+}
+
+:deep(.is-ev-hl .geo-pulse-dot),
+:deep(.is-ev-hl .geo-done-dot) {
+  transform: scale(1.45);
+  box-shadow: 0 0 0 4px rgba(184, 28, 40, 0.25);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 </style>

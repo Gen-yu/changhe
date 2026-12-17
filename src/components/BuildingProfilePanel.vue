@@ -37,7 +37,7 @@ const selectedRoomKey = ref('')
 const selectedFloorIdx = ref(0)
 const hoveredFloorInfo = ref(null)
 const showCreateForm = ref(false)
-const inspectCategory = ref('安全生产')
+const inspectCategory = ref('公共安全隐患排查')
 const inspectTitle = ref('')
 const inspectDesc = ref('')
 
@@ -202,14 +202,14 @@ function openQuickCreate(prefillRoom = '') {
   const ent = props.entityDetail
   showCreateForm.value = true
   if (d) {
-    inspectCategory.value = d.bldg.category === 'commercial' ? '安全生产' : '安全生产'
+    inspectCategory.value = '公共安全隐患排查'
     const roomSuffix = prefillRoom ? ` ${prefillRoom} 室` : ''
-    inspectTitle.value = `${d.title}${roomSuffix}专项隐患复核排查`
-    inspectDesc.value = `驾驶舱三维定位发现关注项，请网格员到场核验消防设施、楼道畅通及重点人员安全并回传现场照片。`
+    inspectTitle.value = `${d.title}${roomSuffix}公共安全隐患复核排查`
+    inspectDesc.value = `驾驶舱三维定位发现关注项，请网格员到场核验消防、交通、市场或人身安全隐患并回传现场照片。`
   } else if (ent?.entityType === 'eco') {
-    inspectCategory.value = '生态环保'
-    inspectTitle.value = `${ent.name}应急巡防值守核查`
-    inspectDesc.value = `驾驶舱下发${ent.kind === 'flood' ? '汛期排涝设施' : '林缘防火卡口'}现场核查任务，请确认装备到位并反馈现场照片。`
+    inspectCategory.value = '公共安全隐患排查'
+    inspectTitle.value = `${ent.name}公共安全隐患巡防核查`
+    inspectDesc.value = `驾驶舱下发${ent.kind === 'flood' ? '汛期通行安全' : '林缘防火安全'}现场核查任务，请确认隐患处置到位并反馈现场照片。`
   }
 }
 
@@ -510,10 +510,10 @@ const staffToneClass = computed(() => {
         <span class="bp-sec-label">发起本楼排查工单</span>
         <button type="button" class="bp-action-pill" @click="showCreateForm = false">取消返回</button>
       </div>
-      <div class="bp-field-label">处置条线分类</div>
+      <div class="bp-field-label">网格职责分类</div>
       <div class="bp-cat-pills">
         <button
-          v-for="cat in ['安全生产', '物业服务', '矛盾纠纷', '生态环保']"
+          v-for="cat in ['公共安全隐患排查', '矛盾纠纷排查化解', '治安防范协管', '基础信息采集维护']"
           :key="cat"
           type="button"
           :class="{ active: inspectCategory === cat }"

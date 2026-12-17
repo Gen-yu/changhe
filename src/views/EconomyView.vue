@@ -3,9 +3,11 @@ import { ref, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { Briefcase, Building2, TrendingUp, Users, Download, Search, ArrowRight, Table2 } from 'lucide-vue-next'
 import AppShell from '../components/AppShell.vue'
+import NativeDrawer from '../components/NativeDrawer.vue'
 import {
-  COMMUNITIES, CANONICAL_KEY_BUILDINGS, getCurrentRole, getEffectiveCommunity, addAuditLog, showToast
+  store, COMMUNITIES, CANONICAL_KEY_BUILDINGS, getCurrentRole, getEffectiveCommunity, addAuditLog, showToast
 } from '../store/appStore'
+import { getCommunityBuildingsList, buildBuildingDetail } from '../utils/cockpitBuildingIndex'
 import { exportRealCsv } from '../utils/exportFile'
 
 const router = useRouter()
@@ -13,6 +15,39 @@ const role = computed(() => getCurrentRole())
 const scope = computed(() => getEffectiveCommunity())
 const keyword = ref('')
 const onlyIndustrial = ref(false)
+const activeBuilding = ref(null)
+
+const activeBuildingFloors = computed(() => {
+  const b = activeBuilding.value
+  if (!b) return []
+  void store.buildingOverrides
+  void store.buildingProfiles
+  if (b.name.includes('星凯') && store.buildingProfiles?.commercial?.floors?.length) {
+    return store.buildingProfiles.commercial.floors
+  }
+  const commBldgs = getCommunityBuildingsList(b.community, 30)
+  const hit = commBldgs.find((item) => item.name.includes(b.name.replace(/[A-Z]座$/, '')) || b.name.includes(item.name))
+    || commBldgs.find((item) => item.category === 'commercial')
+  if (hit) {
+    const detail = buildBuildingDetail(hit, store)
+    if (detail?.profile?.floors?.length) return detail.profile.floors
+    if (detail?.generatedFloors?.length) return detail.generatedFloors
+  }
+  const count = Math.min(8, Math.max(4, Math.round(b.floors / 3)))
+  const baseEmp = Math.max(15, Math.round(b.employees / Math.max(4, b.enterprises)))
+  return Array.from({ length: count }, (_, idx) => ({
+    floor: `${Math.max(2, b.floors - idx * 2)}层`,
+    company: `${b.name.replace(/大厦|中心|广场.*/, '')}${['智联科技', '华通数科', '鲁北制造', '宏达商贸', '盛泰咨询', '天衢创投', '新锐研发', '德兴实业'][idx % 8]}有限公司`,
+    industry: b.focus.split('·')[0].trim(),
+    employees: baseEmp + idx * 6,
+    safety: idx === 1 ? '待复查（配电间巡检提醒）' : '达标'
+  }))
+})
+
+function openBuildingProfile(b) {
+  activeBuilding.value = b
+  addAuditLog(`在经济发展页穿透查阅重点楼宇「${b.name}」楼层入驻企业档案`, '楼宇穿透')
+}
 
 const KEY_BUILDINGS = CANONICAL_KEY_BUILDINGS
 
@@ -109,11 +144,11 @@ function exportEconomyCsv() {
         <button type="button" class="btn sm" :class="{ primary: onlyIndustrial }" @click="onlyIndustrial = !onlyIndustrial">
           {{ onlyIndustrial ? '查看全街道 18 社区' : '仅看畅和产业社区' }}
         </button>
-        <button v-if="role.allowedRoutes.includes('/grid')" type="button" class="btn sm" @click="router.push({ path: '/grid', query: { tab: 'building', btype: 'commercial' } })">
-          <Building2 :size="14" /> 商务写字楼立体房态 ›
+        <button v-if="role.allowedRoutes.includes('/grid')" type="button" class="btn sm" @click="router.push({ path: '/grid', query: { tab: 'triage', cat: '基础信息采集维护' } })">
+          <Building2 :size="14" /> 楼宇单位网格采集 ›
         </button>
-        <button v-if="role.allowedRoutes.includes('/data-direct')" type="button" class="btn sm primary" @click="router.push({ path: '/data-direct', query: { tab: 'overview' } })">
-          <Table2 :size="14" /> 企业一表通宽表 <ArrowRight :size="13" />
+        <button v-if="role.allowedRoutes.includes('/data-direct')" type="button" class="btn sm primary" @click="router.push({ path: '/data-direct', query: { tab: 'ledger' } })">
+          <Table2 :size="14" /> 企业一表通台账 <ArrowRight :size="13" />
         </button>
       </div>
     </section>
@@ -121,7 +156,7 @@ function exportEconomyCsv() {
     <!-- 重点商务楼宇一楼一档画像 -->
     <section class="panel">
       <div class="panel-head">
-        <h2><Building2 :size="15" /> 重点商务写字楼宇「一楼一档」运营画像</h2>
+        <h2><Building2 :size="15" /> 重点商务写字楼宇「一楼一档」运营画像（点击行查楼层企业）</h2>
         <div style="display: flex; gap: 8px; align-items: center">
           <div class="search-mini">
             <Search :size="13" />
@@ -147,8 +182,8 @@ function exportEconomyCsv() {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="b in visibleBuildings" :key="b.name">
-              <th scope="row">{{ b.name }}</th>
+            <tr v-for="b in visibleBuildings" :key="b.name" class="econ-click-row" @click="openBuildingProfile(b)">
+              <th scope="row">{{ b.name }} <small class="econ-row-hint">楼层企业 ›</small></th>
               <td>
                 <span class="tag" :class="b.community === '畅和产业社区' ? 'st-run' : 'st-neutral'">{{ b.community }}</span>
               </td>
@@ -204,6 +239,54 @@ function exportEconomyCsv() {
         </table>
       </div>
     </section>
+
+    <!-- 重点楼宇「一楼一档」楼层企业穿透抽屉 -->
+    <NativeDrawer
+      :open="!!activeBuilding"
+      :title="activeBuilding ? `${activeBuilding.name} · 楼层企业档案` : ''"
+      :subtitle="activeBuilding ? `${activeBuilding.community} · ${activeBuilding.focus} · 与掌上网格楼栋采集实时同步` : ''"
+      @close="activeBuilding = null"
+    >
+      <template v-if="activeBuilding">
+        <div class="grid-4" style="margin-bottom: 12px">
+          <div class="sit-card"><span>楼层数</span><strong class="num">{{ activeBuilding.floors }} 层</strong></div>
+          <div class="sit-card"><span>入驻率</span><strong class="num" style="color: var(--ok)">{{ activeBuilding.occupancy }}%</strong></div>
+          <div class="sit-card"><span>年税收</span><strong class="num" style="color: var(--primary)">{{ activeBuilding.tax }} 亿</strong></div>
+          <div class="sit-card"><span>办公人数</span><strong class="num">{{ activeBuilding.employees.toLocaleString() }} 人</strong></div>
+        </div>
+        <div class="table-wrapper">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">楼层</th>
+                <th scope="col">入驻企业名称</th>
+                <th scope="col">行业</th>
+                <th scope="col" class="num">员工</th>
+                <th scope="col">安检状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="fl in activeBuildingFloors" :key="fl.floor">
+                <th scope="row" class="num">{{ fl.floor }}</th>
+                <td>{{ fl.company }}</td>
+                <td>{{ fl.industry || activeBuilding.focus }}</td>
+                <td class="num">{{ fl.employees }} 人</td>
+                <td><span class="tag" :class="fl.safety === '达标' ? 'st-ok' : 'st-warn'">{{ fl.safety || '达标' }}</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+      <template #footer>
+        <button type="button" class="btn" @click="activeBuilding = null">关闭</button>
+        <button v-if="role.allowedRoutes.includes('/data-direct')" type="button" class="btn" @click="activeBuilding = null; router.push({ path: '/data-direct', query: { tab: 'ledger' } })">
+          查看企业一表通台账
+        </button>
+        <button v-if="role.allowedRoutes.includes('/cockpit')" type="button" class="btn primary" @click="activeBuilding = null; router.push('/cockpit')">
+          驾驶舱三维查楼 ›
+        </button>
+      </template>
+    </NativeDrawer>
   </AppShell>
 </template>
 
@@ -254,5 +337,17 @@ function exportEconomyCsv() {
   font-size: 12px;
   color: var(--ink);
   width: 156px;
+}
+
+.econ-click-row {
+  cursor: pointer;
+}
+
+.econ-row-hint {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--primary);
+  opacity: 0.85;
 }
 </style>

@@ -213,11 +213,11 @@ function submitMaterial() {
       </div>
     </section>
 
-    <!-- ==================== 专题一：党管武装（政味、履职标尺、红头公文柜） ==================== -->
+    <!-- ==================== 专题一：党管武装（政味、工作进度标尺、红头公文柜） ==================== -->
     <template v-if="activeTopic === 'party'">
       <section class="panel">
         <div class="panel-head">
-          <h2>年度党管武装履职进度标尺</h2>
+          <h2>年度党管武装工作进度标尺</h2>
           <span class="tag st-party">党工委议武述职全周期留痕</span>
         </div>
         <div class="panel-body party-ruler">

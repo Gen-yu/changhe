@@ -14,6 +14,13 @@ export function latLngToWorldXZ(lat, lng) {
   ]
 }
 
+export function worldXZToLatLng(x, z) {
+  return [
+    +(ORIGIN_LAT - (z * WORLD_DIV) / METERS_PER_DEG_LAT).toFixed(5),
+    +(ORIGIN_LNG + (x * WORLD_DIV) / METERS_PER_DEG_LNG).toFixed(5)
+  ]
+}
+
 // 长河街道办事处真实经纬度（德州市天衢新区三八东路 1420 号，实景办公主楼，零水域重叠）
 export const CHANGHE_HQ_LATLNG = [37.44875, 116.36286]
 
